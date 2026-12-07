@@ -78,7 +78,7 @@ Use the quiet scripts. Success prints exactly `ok`. Failure names the step and l
 
 - `Source/` - the mod: capability modules, main-thread dispatcher, Harmony patches, and `RimBridgeTools.cs` (the annotated tool surface).
 - `Source/RimBridgeServer.Core`, `.Contracts`, `.Extensions.Abstractions` - pure shared logic and contracts. Thin adapters, thick core: put testable logic here.
-- `Source/RimBridgeServer.Sdk` - the SDK, pinned at published 2.0.0 independently of server releases. The host and companions restore it from NuGet.org. Keep SDK project references only for SDK development and tests.
+- `Source/RimBridgeServer.Sdk` - the SDK, pinned at published 2.0.0 independently of server releases. The host and companions restore it from NuGet.org. Keep SDK project references only for SDK development and tests. Normal builds need no local SDK feed or package generation.
 - `Companions/` - optional companion DLLs (`Multiplayer`, `Waylith`). Excluded from player ZIPs.
 - `Tests/` - unit tests, deployment tests, live smoke, and `Fixtures/RimBridgeFixture`.
 - `Tools/RimBridgeServer.ToolDocGen` - generates the tool reference from annotations.
