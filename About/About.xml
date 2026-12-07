@@ -7,8 +7,8 @@
     <li>1.7</li>
   </supportedVersions>
   <packageId>brrainz.rimbridgeserver</packageId>
-  <modVersion>2.8.0</modVersion>
-  <url>https://github.com/pardeike/RimBridgeServer</url>
+  <modVersion>2.8.1</modVersion>
+  <url>https://github.com/Steve524/RimBridgeServer</url>
   <modDependencies>
     <li>
       <packageId>brrainz.harmony</packageId>
@@ -51,10 +51,10 @@ INSTALLATION
 FEEDBACK
 
 GitHub releases, issues, and docs:
-https://github.com/pardeike/RimBridgeServer
+https://github.com/Steve524/RimBridgeServer
 
 GABS:
-https://github.com/pardeike/GABS
+https://github.com/Steve524/GABS
 
 LICENSE
 
