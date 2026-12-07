@@ -24,13 +24,13 @@ GABS is the recommended mode: it starts the game and discovers tools. Direct mod
 
 ## A note from Steven
 
-This is my fork. I dream big and like combining ideas in ways people don't expect, but I want the code itself to stay small and obvious. Fight for the smallest change that fully solves the problem. Deleting beats adding.
+I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
-Channel both "measure twice, cut once" and "yagni". Fight scope creep. Honor the dev's intent in both a minimal and realistic fashion.
+Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
 
-The rest of this file is good defaults, not hard rules. My prompt overrides anything here. If they conflict, say so in one line.
+The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
 
-I'm still learning. When you do something non-obvious, explain it in one short line.
+Of note: Most RimBridgeServer contributions will come from T3 Code, often controlled remotely. This means you should be careful about accessing data, killing dev servers, and other things that may damage the T3 Code session or the GABS instance that the contributor is using.
 
 ## Terminology
 
