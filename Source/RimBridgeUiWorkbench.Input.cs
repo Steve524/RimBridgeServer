@@ -242,12 +242,21 @@ internal static partial class RimBridgeUiWorkbench
         if (x.HasValue != y.HasValue)
             return new { success = false, command = "click_ui_point", message = "Pass both x and y, or neither.", targetId };
 
-        var before = RimBridgeMainThread.Invoke(RimWorldInput.GetUiState, timeoutMs: 5000);
+        UiStateSnapshot before = null;
+        var invokeAborted = false;
+        SurfaceEventRequest queuedRequest = null;
         SurfaceEventRequest request;
         try
         {
             request = RimBridgeMainThread.Invoke(() =>
             {
+                lock (Sync)
+                {
+                    if (invokeAborted)
+                        throw new OperationCanceledException("Click aborted after main-thread timeout.");
+                }
+
+                before = RimWorldInput.GetUiState();
                 var resolved = ResolvePointTarget(targetId, x, y);
                 return QueueSurfaceEvent(new SurfaceEventRequest
                 {
@@ -256,11 +265,20 @@ internal static partial class RimBridgeUiWorkbench
                     HasPoint = true,
                     Button = parsedButton,
                     Modifiers = parsedModifiers
-                });
+                }, () => invokeAborted, r => queuedRequest = r);
             }, timeoutMs: 5000);
         }
         catch (Exception ex)
         {
+            lock (Sync)
+            {
+                invokeAborted = true;
+                if (queuedRequest != null && ReferenceEquals(_pendingSurfaceEvent, queuedRequest))
+                {
+                    _pendingSurfaceEvent = null;
+                    queuedRequest.Completion.TrySetCanceled();
+                }
+            }
             return new { success = false, command = "click_ui_point", message = ex.Message, targetId };
         }
 
@@ -330,16 +348,19 @@ internal static partial class RimBridgeUiWorkbench
         return false;
     }
 
-    private static SurfaceEventRequest QueueSurfaceEvent(SurfaceEventRequest request)
+    private static SurfaceEventRequest QueueSurfaceEvent(SurfaceEventRequest request, Func<bool> isAborted = null, Action<SurfaceEventRequest> onQueued = null)
     {
         lock (Sync)
         {
+            if (isAborted?.Invoke() == true)
+                throw new OperationCanceledException("Click aborted after main-thread timeout.");
             if (_pendingSurfaceEvent != null)
                 throw new InvalidOperationException("A window click or key press is already pending.");
             if (_pendingClick != null || _pendingText != null || _pendingScroll != null)
                 throw new InvalidOperationException("Another UI target request is pending. Wait for it to end.");
 
             _pendingSurfaceEvent = request;
+            onQueued?.Invoke(request);
             return request;
         }
     }

@@ -67,9 +67,9 @@ internal sealed class InputCapabilityModule
         return RimWorldInspectTabs.OpenInspectTabResponse(inspectTabId);
     }
 
-    public object GetUiLayout(string surfaceId = null, int timeoutMs = 2000, bool includeOffscreen = false, int offset = 0)
+    public object GetUiLayout(string surfaceId = null, int timeoutMs = 2000, bool includeOffscreen = false, int offset = 0, bool actionableOnly = false)
     {
-        return RimBridgeUiWorkbench.GetUiLayoutResponse(surfaceId, timeoutMs, includeOffscreen, offset);
+        return RimBridgeUiWorkbench.GetUiLayoutResponse(surfaceId, timeoutMs, includeOffscreen, offset, actionableOnly);
     }
 
     public object ClickUiTarget(string targetId, int timeoutMs = 2000, string button = "left", string modifiers = null)

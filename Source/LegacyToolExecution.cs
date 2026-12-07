@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -10,6 +11,7 @@ namespace RimBridgeServer;
 
 internal static class LegacyToolExecution
 {
+    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PayloadPropertiesCache = new();
     private static readonly Dictionary<string, string> ToolIdsByMemberName = typeof(RimBridgeTools)
         .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
         .Select(method => new { Method = method, Attribute = method.GetCustomAttribute<ToolAttribute>() })
@@ -112,9 +114,18 @@ internal static class LegacyToolExecution
             };
         }
 
-        return type
-            .GetProperties(BindingFlags.Instance | BindingFlags.Public)
-            .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
-            .ToDictionary(property => property.Name, property => property.GetValue(payload), StringComparer.Ordinal);
+        var properties = PayloadPropertiesCache.GetOrAdd(type, static t =>
+            t.GetProperties(BindingFlags.Instance | BindingFlags.Public)
+                .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
+                .ToArray());
+
+        var dict = new Dictionary<string, object>(properties.Length, StringComparer.Ordinal);
+        for (var i = 0; i < properties.Length; i++)
+        {
+            var property = properties[i];
+            dict[property.Name] = property.GetValue(payload);
+        }
+
+        return dict;
     }
 }

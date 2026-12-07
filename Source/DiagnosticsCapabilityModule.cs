@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using RimBridgeServer.Core;
 using Verse;
@@ -134,11 +135,83 @@ internal sealed class DiagnosticsCapabilityModule
         };
     }
 
-    public object ListLogs(int limit = 50, string minimumLevel = "info", long afterSequence = 0, string operationId = null, string rootOperationId = null, string capabilityId = null)
+    private const int DefaultMaxLogMessageChars = 2000;
+    private const int DefaultMaxLogStackChars = 1500;
+
+    public object ListLogs(int limit = 50, string minimumLevel = "info", long afterSequence = 0, string operationId = null, string rootOperationId = null, string capabilityId = null, int offset = 0)
     {
+        // When tailing with afterSequence (and offset == 0), select the oldest matching entries after the
+        // cursor before applying limit and budget so advancing afterSequence never skips unread entries.
+        var tailingCursor = afterSequence > 0 && offset <= 0;
+        var entries = _logJournal.GetEntries(limit, minimumLevel, afterSequence, operationId, rootOperationId, capabilityId, oldestFirst: tailingCursor);
+        // When scoped to a specific operation or capability, keep full messages and Harmony stack traces.
+        var truncateEntries = string.IsNullOrWhiteSpace(operationId)
+            && string.IsNullOrWhiteSpace(rootOperationId)
+            && string.IsNullOrWhiteSpace(capabilityId);
+
+        object Project(BridgeLogEntry e)
+        {
+            var msgTruncated = truncateEntries && e.Message != null && e.Message.Length > DefaultMaxLogMessageChars;
+            var stackTruncated = truncateEntries && e.StackTrace != null && e.StackTrace.Length > DefaultMaxLogStackChars;
+            return new
+            {
+                Sequence = e.Sequence,
+                EntryId = e.EntryId,
+                Level = e.Level,
+                Message = msgTruncated ? e.Message.Substring(0, DefaultMaxLogMessageChars) + "...[truncated]" : e.Message,
+                StackTrace = string.IsNullOrEmpty(e.StackTrace)
+                    ? null
+                    : stackTruncated ? e.StackTrace.Substring(0, DefaultMaxLogStackChars) + "...[truncated]" : e.StackTrace,
+                Source = e.Source,
+                OperationId = e.OperationId,
+                CapabilityId = e.CapabilityId,
+                ParentOperationId = e.ParentOperationId,
+                RootOperationId = e.RootOperationId,
+                ScriptStatementId = e.ScriptStatementId,
+                ScriptStepId = e.ScriptStepId,
+                ScriptCall = e.ScriptCall,
+                FirstSeenAtUtc = e.FirstSeenAtUtc,
+                TimestampUtc = e.TimestampUtc,
+                RepeatCount = e.RepeatCount,
+                Truncated = (msgTruncated || stackTruncated) ? true : (bool?)null
+            };
+        }
+
+        if (tailingCursor)
+        {
+            var kept = ResponseBudget.TakePage(entries, offset: 0, Project, out _);
+            if (kept.Count < entries.Count)
+            {
+                var nextAfterSequence = entries[kept.Count - 1].Sequence;
+                kept.Reverse();
+                return new
+                {
+                    logs = kept,
+                    nextAfterSequence,
+                    page = new
+                    {
+                        offset = 0,
+                        returned = kept.Count,
+                        total = entries.Count,
+                        nextAfterSequence,
+                        hint = $"Partial result to stay within the response size budget. Call again with afterSequence={nextAfterSequence} for newer entries."
+                    }
+                };
+            }
+
+            kept.Reverse();
+            return new
+            {
+                logs = kept,
+                nextAfterSequence = entries.Count > 0 ? entries[entries.Count - 1].Sequence : (long?)null
+            };
+        }
+
+        var paged = ResponseBudget.TakePage(entries, offset, Project, out var page);
         return new
         {
-            logs = _logJournal.GetEntries(limit, minimumLevel, afterSequence, operationId, rootOperationId, capabilityId)
+            logs = paged,
+            page = paged.Count < entries.Count || offset > 0 ? page : null
         };
     }
 

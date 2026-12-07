@@ -74,6 +74,9 @@ Parameters:
 
 List recent captured RimWorld and bridge log entries from the in-memory log journal, including operation correlation when available
 
+Returns:
+- Returns logs newest first with Sequence, EntryId, Level, Message, StackTrace, and correlation fields. Unscoped calls cap long messages and stack traces and set Truncated to true. Scoped calls keep full text. Oversized replies return page with nextOffset or nextAfterSequence.
+
 Parameters:
 - `limit` (`int`, `optional`, default `50`): Maximum number of log entries to return
 - `minimumLevel` (`string`, `optional`, default `"info"`): Minimum level to include: info, warning, error, or fatal
@@ -81,6 +84,7 @@ Parameters:
 - `operationId` (`string`, `optional`, default `null`): Optional direct operation id filter
 - `rootOperationId` (`string`, `optional`, default `null`): Optional root operation id filter for grouped script runs or nested flows
 - `capabilityId` (`string`, `optional`, default `null`): Optional exact capability id filter
+- `offset` (`int`, `optional`, default `0`): Zero-based log offset for paging when the response size budget is reached
 
 ### `rimbridge/wait_for_operation`
 
@@ -280,6 +284,9 @@ Parameters:
 
 List direct children of a RimWorld debug action path. Naming a generated submenu such as Spawn thing... runs its generator, as opening it in the debug menu does; generated submenus among the children are returned with expandable=true and left unopened
 
+Returns:
+- Returns the parent node and paged compact child rows. Child rows omit parent-duplicated tab fields and include visible, active, execution, and optional on, hasChildren, expandable, childCount, and hasSettingsToggle.
+
 Parameters:
 - `path` (`string`, `required`): Stable debug action path returned by the discovery tools
 - `includeHidden` (`bool`, `optional`, default `false`): Include child nodes that are currently hidden in the active game state
@@ -362,7 +369,7 @@ Parameters: none.
 Enable or disable one installed mod by stable mod id, package id, name, or folder name, optionally persisting the updated ModsConfig.xml immediately
 
 Returns:
-- saved is false and notSavedReason tells why when RimWorld does not write ModsConfig.xml. This happens when the game started with a -mod command-line mod list.
+- saved is false and notSavedReason explains why when RimWorld started with a -mod list. configurationStatus omits activeMods. Call rimworld/get_mod_configuration_status for the full mod lists.
 
 Parameters:
 - `modId` (`string`, `required`): Stable modId from rimworld/list_mods, or an exact package id / package id (player-facing) / name / folder name match
@@ -375,7 +382,7 @@ Parameters:
 Move one currently enabled mod to a new zero-based active load-order index, optionally persisting the updated ModsConfig.xml immediately
 
 Returns:
-- currentIndex is the index of the mod after the move. saved is false and notSavedReason tells why when RimWorld does not write ModsConfig.xml. This happens when the game started with a -mod command-line mod list.
+- currentIndex is the index after the move. saved is false and notSavedReason explains why under a -mod list. configurationStatus omits activeMods. Call rimworld/get_mod_configuration_status for the full mod lists.
 
 Parameters:
 - `modId` (`string`, `required`): Stable modId from rimworld/list_mods, or an exact package id / package id (player-facing) / name / folder name match
@@ -466,10 +473,10 @@ Parameters:
 
 ### `rimworld/apply_architect_designator`
 
-Apply an Architect designator to one cell or a rectangle, with optional dry-run validation, material and rotation. Zone designators create a new zone unless rimworld/set_zone_target chose an existing one. A designator that the Architect menu hides, for example because its research is not finished, is refused unless god mode is on
+Apply an Architect designator to one cell or a rectangle. Zone designators create a new zone unless rimworld/set_zone_target selected one. Hidden designators require god mode
 
 Returns:
-- acceptedCellCount counts the cells that the designator accepts. For a zone, appliedCellCount counts the cells that this call put into a zone, and zone is the zone that got them. A target zone from rimworld/set_zone_target only grows. It takes unzoned cells that connect to it, as the game does. Cells of another zone and cells that do not connect are in rejectedCells with a reason. A fishing zone takes only cells of its own water type. In a multiplayer session, the counts come from the game state after the designator command ran. If the command did not run in time, pending is true.
+- acceptedCellCount counts accepted cells. For a zone, appliedCellCount counts added cells and zone is the target zone. A target zone from rimworld/set_zone_target only grows into connected unzoned cells. A fishing zone takes only cells of its own water type. Rejected cells list reasons. In multiplayer, pending is true if the command did not settle in time.
 
 Parameters:
 - `designatorId` (`string`, `required`): Stable designator id returned by rimworld/list_architect_designators
@@ -551,19 +558,19 @@ Parameters:
 
 ### `rimworld/get_map_summary`
 
-Read the current map in one call: date, weather, temperature, active game conditions, wealth and pawn counts
+Read current map date, weather, temperature, active conditions, wealth, and pawn counts
 
 Returns:
-- The map summary. date.dayOfQuadrum is 1 to 15, as the game shows it. date.hour is 0 to 23 in local map time. outdoorTemperatureC is the current outdoor temperature in degrees Celsius. activeConditions lists the game conditions that affect the map, world conditions included, and is omitted when none is active. wealth comes from the game's wealth count. The game counts again when the last count is more than 5000 ticks old, so wealth can be up to 5000 ticks old. pawnCounts counts the pawns of rimworld/list_pawns, so it includes pawns that a building holds. held counts these held pawns. colonists, prisoners, slaves, animals, mechs, hostiles and others count the roles of rimworld/list_pawns, so they add up to total. colonyAnimals counts spawned colony animals. colonists does not count the colony's slaves, and rimworld/list_colonists counts both. colonyAnimals counts the player's animals in any role.
+- Returns date with dayOfQuadrum 1 to 15 and local hour 0 to 23, outdoorTemperatureC, activeConditions, wealth updated at most every 5000 ticks, and pawnCounts matching rimworld/list_pawns roles including held pawns. colonists excludes slaves, while colonyAnimals counts player animals in any role.
 
 Parameters: none.
 
 ### `rimworld/get_cell_info`
 
-Inspect one map cell, including terrain layers, things, blueprints, frames, designations, zones, and areas
+Inspect one map cell including terrain, things, blueprints, frames, designations, zones, and areas
 
 Returns:
-- terrainDefName is the top terrain. underTerrainDefName is the terrain under a floor. foundationDefName is a foundation such as a bridge or the Odyssey substructure. polluted is reported with Biotech. vacuum is reported with Odyssey when the cell is in vacuum, from 0 to 1. Thing rows include forbidden if the thing can be forbidden. Door rows also include open, holdOpen and freePassage in door.
+- Returns terrainDefName, underTerrainDefName, foundationDefName, Biotech polluted, Odyssey vacuum from 0 to 1, things with forbidden and door states, blueprints, frames, designations, zones, and areas. Null fields do not apply.
 
 Parameters:
 - `x` (`int`, `required`): Target cell x coordinate
@@ -571,10 +578,10 @@ Parameters:
 
 ### `rimworld/list_power_nets`
 
-List the current map's power nets with produced and consumed watts, stored energy, battery capacity and connected buildings
+List current-map power nets with watts, stored energy, battery capacity, and connected buildings
 
 Returns:
-- The power nets. producedWatts and consumedWatts count only powered traders. Stored energy and capacity are in watt-days. buildings[].role is producer, consumer, battery or transmitter. powerOutputWatts is the wanted output and is negative for consumers. Fields that do not apply to a building are omitted. netIndex is valid only until the nets change.
+- Returns power nets. producedWatts and consumedWatts count only powered traders. Stored energy and capacity are in watt-days. buildings[].role is producer, consumer, battery, or transmitter. powerOutputWatts is negative for consumers. netIndex is valid until nets change.
 
 Parameters:
 - `thingId` (`string`, `optional`, default `null`): Optional stable current-map thing id of a building. Return only the power net that contains it
@@ -582,10 +589,10 @@ Parameters:
 
 ### `rimworld/list_buildings`
 
-List the current map's buildings with position, covered cells, rotation, faction, hit points, power state, forbidden state and door state, filtered by def, architect category or player ownership
+List current-map buildings and construction frames filtered by def, category, or player ownership
 
 Returns:
-- The buildings, paged. Frames of buildings under construction are included. Blueprints, natural rock and plants are not. The def name of a frame starts with Frame_, and frameBuildDefName is the def that the frame builds. A frame has no architect category, so a category filter does not list it. An unknown defName or category fails. position is the cell where the game places the building. It lies inside occupiedRect but is not always its center. occupiedRect is the rectangle of cells that the building covers after rotation. Its x and z are the south-west cell, as for rimworld/get_cells_info. rotation is north, east, south or west and is omitted when the def does not rotate. hitPoints and maxHitPoints are omitted when the def has no hit points. powerOn is omitted when the building has no power trader. Use rimworld/list_power_nets for watts and stored energy. forbidden is omitted when the building cannot be forbidden. door is omitted when the building is not a door. The frame of a door under construction is not a door. door.open is true while the door is open. door.holdOpen is true when the Hold open toggle is on. The toggle does not open a shut door. door.freePassage is true when the door is open and will not close soon. Then a pawn that cannot open the door can also go through. door.pawnCanOpen is the result of the game's door check for the pawn that pawnName or pawnId gives. It is true when that pawn can open the door while it is shut. It does not include the forbidden state. door.pawnCanOpen is omitted when you do not give a pawn. An unknown pawn fails. page.total is the number of buildings after the filters. The reply includes page.nextOffset when more buildings remain.
+- Paged buildings and Frame_ construction frames, excluding blueprints, rock, and plants. Unknown defName, category, or pawn fails. position lies inside occupiedRect but is not always its center. occupiedRect x and z are the south-west cell. Frames have frameBuildDefName and no architect category. A door frame is not a door. Optional fields include rotation, hitPoints, powerOn, forbidden, and door. door has open, holdOpen, freePassage, and optional pawnCanOpen ignoring forbidden. holdOpen does not open a shut door. Returns page.total and page.nextOffset.
 
 Parameters:
 - `defName` (`string`, `optional`, default `null`): Optional def name such as Wall or Battery. The filter ignores case
@@ -597,10 +604,10 @@ Parameters:
 
 ### `rimworld/get_cells_info`
 
-Inspect every map cell in a rectangle up to 1024 cells, including terrain layers, things, blueprints, frames, designations, zones, and areas
+Inspect every map cell in a rectangle up to 1024 cells
 
 Returns:
-- terrain is the top terrain. underTerrain is the terrain under a floor. foundation is a foundation such as a bridge or the Odyssey substructure. polluted is true for a polluted cell with Biotech. vacuum is the vacuum of the cell with Odyssey, from 0 to 1. A null field does not apply to the cell. Thing rows include forbidden if the thing can be forbidden. Door rows also include open, holdOpen and freePassage in door.
+- Paged cell rows with terrain, underTerrain, foundation, Biotech polluted, Odyssey vacuum from 0 to 1, things with forbidden and door states, blueprints, frames, designations, zones, and areas. Null fields do not apply.
 
 Parameters:
 - `x` (`int`, `required`): South-west cell x coordinate. This is the cell with the lowest x and the lowest z in the rectangle
@@ -693,16 +700,17 @@ Parameters:
 
 ### `rimworld/get_ui_layout`
 
-Capture a generic structured layout snapshot of the current dialogs, windows, main tabs, dynamic inspect tab strip, or selected gizmo grid, including actionable controls, crop-ready screen rects, and scroll-view metadata
+Capture a structured layout snapshot of open windows, tabs, or gizmos with screen rects and target ids. Pass actionableOnly=true for a compact snapshot of interactive controls
 
 Returns:
-- A structured layout snapshot for the requested surface, including ui-surface and ui-element target ids that can be passed to rimworld/take_screenshot, rimworld/click_ui_target, rimworld/scroll_ui_target, or rimworld/set_hover_target. An unlabelled control takes the text of a label inside it and reports labelInferred. A table cell without a label reports rowLabel and columnLabel. An icon button reports its texture as icon, and a slider reports its range. unlabelledActionableElementCount counts the actionable elements that have none of these labels and no icon.
+- Returns ui-surface and ui-element target ids with inferred labels, table rowLabel and columnLabel, icon names, slider ranges, and screen rects. unlabelledActionableElementCount counts actionable controls with no label, table context, or icon.
 
 Parameters:
 - `surfaceId` (`string`, `optional`, default `null`): Optional surface target id such as a window target from rimworld/get_screen_targets, a main-tab target from rimworld/list_main_tabs, or selection-gizmos for the selected-pawn gizmo grid
 - `timeoutMs` (`int`, `optional`, default `2000`): Maximum time to wait for the requested UI surface to draw on screen
 - `includeOffscreen` (`bool`, `optional`, default `false`): Include elements scrolled outside their scroll view's visible viewport; by default they are counted but omitted
 - `offset` (`int`, `optional`, default `0`): Zero-based element offset for paging; large layouts return page.nextOffset when the response size budget is reached
+- `actionableOnly` (`bool`, `optional`, default `false`): Return only actionable and scrollable controls in a compact shape without non-actionable labels or groups, and omit empty surfaces when surfaceId is not set
 
 ### `rimworld/click_ui_target`
 
@@ -889,10 +897,10 @@ Parameters:
 
 ### `rimworld/list_pawns`
 
-List every living pawn on the current map with its role, faction, position and job. This includes pawns that a building holds, such as an entity on a holding platform or a colonist in a cryptosleep casket
+List every living pawn on the current map including held pawns
 
 Returns:
-- The pawns, paged. role is colonist, prisoner, slave, animal, mech, hostile or other. Every pawn has exactly one role. A prisoner or a slave of the colony has that role. rimworld/list_colonists also lists slaves. Any other pawn that is hostile to the player has role hostile, so a manhunter animal is hostile. A colony mech has role mech. other includes visitors, traders and colony ghouls. hostileToPlayer is true while the pawn is hostile to the player, also during a prison break, a slave rebellion or a berserk mental state. factionIsPlayer is true for the player's pawns, including colony animals and mechs. A held pawn has heldBy, which is the thing that holds it, and position is the cell of that thing. A carried baby has the carrying pawn as heldBy. Use pawnId with rimworld/get_pawn_details for skills, needs, hediffs, traits and work priorities. page.total is the number of pawns after the role filter. The reply includes page.nextOffset when more pawns remain.
+- Paged pawns. Every pawn has one role: colonist, prisoner, slave, animal, mech, hostile, or other. Manhunter animals are hostile. Visitors, traders, and colony ghouls are other. hostileToPlayer is true during hostility, prison breaks, rebellions, or berserk states. factionIsPlayer is true for player pawns. Held pawns include heldBy and the holder's cell. Use pawnId with rimworld/get_pawn_details. page.total counts pawns after the role filter. Returns page.nextOffset when more remain.
 
 Parameters:
 - `role` (`string`, `optional`, default `null`): Optional role filter: colonist, prisoner, slave, animal, mech, hostile or other. Leave it empty to list every pawn
@@ -935,10 +943,10 @@ Parameters:
 
 ### `rimworld/get_pawn_details`
 
-Read one pawn of any faction by name or stable pawn id: identity, skills with base level, aptitude and disabled state, current job, job queue, needs, hediffs, traits and work priorities
+Read one pawn of any faction by name or stable pawn id
 
 Returns:
-- The pawn details. pawn.heldBy is the thing that holds an unspawned pawn, and pawn.position is then the cell of that thing. identity has the role from rimworld/list_pawns, factionLeader for the leader of a faction, the gender, the ages, the life stage and the developmental stage. It also has the guest status of a prisoner or a slave, the xenotype and the genes, the ideoligion, its certainty and the role in it, the royal titles, the psylink level, the abilities, the mutant def and the overseer of a mech. A field is omitted when it does not apply, for example without the DLC that adds it. genes[].xenogene is false for an endogene. genes[].active is false when another gene overrides the gene. skills[].level is the level with aptitudes and is 0 when totallyDisabled is true. skills[].levelInt is the base level. passion is None, Minor or Major. jobQueue lists the queued jobs without reports. traits[].degree is the trait degree. traits[].suppressed is true when a gene or another trait suppresses the trait, or when another gene overrides the gene that gives it. workPriorities lists all work types with the highest natural priority first. The Work tab shows the visible work types in this order. visible is true for the work types that the Work tab shows. disabled is true when the game disables the work type for the pawn now. permanentlyDisabled uses the game's permanent list. It is true when a backstory or a trait disables the work type, or when a colony mech or a turned mutant cannot do it. Other causes, such as genes, health, a role, a royal title, a quest, slavery or age, set only disabled. A slave's backstory and traits do not disable its work types, but its skills can still be permanently disabled. skills[].permanentlyDisabled is also true when a disabled work tag is a disabling work tag of the skill. In the base game and the DLCs, only Shooting and Melee have such a tag, which is Violent. So a disabled Violent tag, for example from a pacifist gene or the medical specialist role, permanently disables these two skills, but not their work types. Other skills are disabled only when all of their work types are disabled. If a role or a health condition disables those work types, totallyDisabled is true and permanentlyDisabled is false. priority 1 is the highest. Vanilla uses priorities 1 to 4, and mods can add more. priority 0 means that the work type is not assigned. If a mod sets priorities by the hour or for each work giver, priority is the value that the game reports at the time of the call. For a humanlike pawn, priority is 3 for each assigned work type when useWorkPriorities is false. useWorkPriorities is the game-wide manual priorities setting. The reply omits useWorkPriorities and workPriorities when the pawn has no work settings. A prisoner has work settings but does not work. The reply omits job when the pawn has no current job. The reply omits skills, needs, hediffs and traits when they do not apply to the pawn. An empty list means that the pawn has none.
+- Returns identity, skills, job, jobQueue, needs, hediffs, traits, and workPriorities, omitting inapplicable DLC fields. skills[].level includes aptitudes and is 0 when totallyDisabled. skills[].levelInt is the base level. skills[].permanentlyDisabled includes disabled work tags such as Violent on Shooting and Melee. workPriorities lists work types in Work-tab order with priority 1 highest and 0 unassigned. For humanlike pawns, assigned work types report 3 when useWorkPriorities is false. workPriorities[].permanentlyDisabled reflects permanent backstory, trait, mech, or mutant blocks. workPriorities[].disabled also includes temporary gene, health, role, title, quest, slavery, or age blocks.
 
 Parameters:
 - `pawnName` (`string`, `optional`, default `null`): Optional pawn name, short name, or full name. It matches living pawns of any faction on all maps, in caravans and in travelling transporters
@@ -958,10 +966,10 @@ Parameters: none.
 
 ### `rimworld/list_selected_gizmos`
 
-List the current selection's actionable grouped gizmos using deterministic selection-scoped gizmo ids
+List the current selection's actionable grouped gizmos
 
 Returns:
-- executable is true for a command. rimworld/execute_gizmo runs only commands. A gizmo that is not a command, such as the psyfocus bar or the hemogen slider, reacts to the mouse inside its own drawing. Use rimworld/get_ui_layout and rimworld/click_ui_target for it. owners lists at most five owners of a gizmo group. ownerCount counts all of them, and ownersOmitted counts the owners that are left out. The reply includes page.nextOffset when more gizmos remain.
+- Paged gizmos. executable is true for commands runnable with rimworld/execute_gizmo. Non-command gizmos use get_ui_layout and click_ui_target. owners lists up to 5 owners with ownerCount.
 
 Parameters:
 - `offset` (`int`, `optional`, default `0`): Zero-based gizmo offset for paging
@@ -1161,10 +1169,10 @@ Parameters:
 
 ### `rimworld/spawn_thing`
 
-Spawn a thing or a generated pawn on the current map at a target cell. In a multiplayer session, the change runs on every peer. The player must have dev mode in the session
+Spawn a thing or generated pawn at a map cell. Requires dev mode in multiplayer
 
 Returns:
-- The spawned thing. A thing made from stuff uses the default stuff of its def, and stuff reports it. A thing that can have a faction, such as a building, belongs to the player, as with the game's own debug spawner. An insect cocoon belongs to the insects. A thing that is larger than one cell must fit in the map, and the target cell is its center cell. A pawn also reports pawnKindDef, faction and factionIsPlayer. If a pawn race does not have exactly one pawn kind, the call fails. pawnKinds then lists the kinds of that race.
+- Returns the spawned thing with default stuff if applicable. Things with a faction belong to the player, except insect cocoons belong to insects. Multi-cell things center on x and z. Pawns include pawnKindDef, faction, and factionIsPlayer. If a race has multiple pawn kinds, the call fails and pawnKinds lists the options.
 
 Parameters:
 - `defName` (`string`, `required`): ThingDef defName to spawn. A pawn race ThingDef or a PawnKindDef defName spawns a generated pawn with the kind's default faction.

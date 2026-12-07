@@ -23,8 +23,10 @@ internal sealed class RimBridgeAttentionPolicy
         if (eventRecord == null)
             return false;
 
-        // A lookup without a current map or with a missing or ambiguous target is an ordinary answer, not a fault in the game.
-        if (TargetLookupException.IsLookupCode(eventRecord.ErrorCode))
+        // A lookup without a current map, a missing or ambiguous target, or an invalid caller argument
+        // is an ordinary caller error, not a fault in the game.
+        if (TargetLookupException.IsLookupCode(eventRecord.ErrorCode)
+            || string.Equals(eventRecord.ErrorCode, "arguments.invalid", StringComparison.Ordinal))
             return false;
 
         return string.Equals(eventRecord.EventType, "operation.failed", StringComparison.Ordinal)

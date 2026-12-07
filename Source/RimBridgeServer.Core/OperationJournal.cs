@@ -1,8 +1,10 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using RimBridgeServer.Contracts;
 
@@ -50,6 +52,10 @@ public sealed class OperationJournal
         public bool ResultWasTruncated { get; set; }
 
         public DateTimeOffset? RetainedAtUtc { get; set; }
+
+        public LinkedListNode<string> OperationOrderNode { get; set; }
+
+        public LinkedListNode<string> RetainedResultOrderNode { get; set; }
     }
 
     private sealed class SnapshotContext
@@ -69,7 +75,21 @@ public sealed class OperationJournal
 
         public bool Truncated { get; set; }
 
-        public HashSet<object> Path { get; } = new(ReferenceEqualityComparer.Instance);
+        private HashSet<object> _path;
+
+        public HashSet<object> Path => _path ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+    }
+
+    private readonly struct PropertyGetter
+    {
+        public readonly string Name;
+        public readonly Func<object, object> Get;
+
+        public PropertyGetter(string name, Func<object, object> get)
+        {
+            Name = name;
+            Get = get;
+        }
     }
 
     private sealed class ReferenceEqualityComparer : IEqualityComparer<object>
@@ -87,11 +107,17 @@ public sealed class OperationJournal
         }
     }
 
+    private static readonly ConcurrentDictionary<Type, PropertyGetter[]> ReadablePropertiesCache = new();
+    private static readonly string ProcessSalt = Guid.NewGuid().ToString("N").Substring(0, 6);
+    private static long _nextGlobalEventId;
+
     private readonly object _gate = new();
     private readonly Dictionary<string, OperationRecord> _operationsById = new(StringComparer.Ordinal);
-    private readonly List<string> _operationOrder = [];
-    private readonly List<string> _retainedResultOrder = [];
-    private readonly List<OperationEventRecord> _events = [];
+    private readonly LinkedList<string> _operationOrder = new();
+    private readonly LinkedList<string> _retainedResultOrder = new();
+    private readonly OperationEventRecord[] _eventsRing;
+    private int _eventsHead;
+    private int _eventsCount;
     private readonly int _maxOperations;
     private readonly int _maxEvents;
     private readonly int _maxRetainedResults;
@@ -123,6 +149,7 @@ public sealed class OperationJournal
 
         _maxOperations = maxOperations;
         _maxEvents = maxEvents;
+        _eventsRing = new OperationEventRecord[maxEvents];
         _maxRetainedResults = maxRetainedResults;
         _maxSnapshotDepth = maxSnapshotDepth;
         _maxSnapshotCollectionItems = maxSnapshotCollectionItems;
@@ -154,7 +181,7 @@ public sealed class OperationJournal
         {
             lock (_gate)
             {
-                return _events.Count;
+                return _eventsCount;
             }
         }
     }
@@ -183,6 +210,16 @@ public sealed class OperationJournal
 
     public OperationEnvelope RecordStarted(string operationId, string capabilityId, IDictionary<string, object> metadata = null, DateTimeOffset? startedAtUtc = null)
     {
+        return RecordStartedCore(operationId, capabilityId, metadata, startedAtUtc, returnEnvelope: true);
+    }
+
+    internal void RecordStartedNoReturn(string operationId, string capabilityId, IDictionary<string, object> metadata = null, DateTimeOffset? startedAtUtc = null)
+    {
+        RecordStartedCore(operationId, capabilityId, metadata, startedAtUtc, returnEnvelope: false);
+    }
+
+    private OperationEnvelope RecordStartedCore(string operationId, string capabilityId, IDictionary<string, object> metadata, DateTimeOffset? startedAtUtc, bool returnEnvelope)
+    {
         if (string.IsNullOrWhiteSpace(operationId))
             throw new ArgumentException("An operation id is required.", nameof(operationId));
         if (string.IsNullOrWhiteSpace(capabilityId))
@@ -200,36 +237,73 @@ public sealed class OperationJournal
                 : []
         };
 
-        OperationEnvelope stored;
+        OperationEventRecord eventRecord;
+        Action<OperationEventRecord> handler;
+        OperationEnvelope stored = null;
         lock (_gate)
         {
-            var record = MergeWithExisting(summary);
+            var record = MergeWithExisting(summary, precomputedSnapshot: null, snapshotTruncated: false, hasSnapshot: false);
             _operationsById[summary.OperationId] = record;
-            PromoteOperation(summary.OperationId);
+            PromoteOperation(summary.OperationId, record);
             TrimOperations();
-            stored = HydrateEnvelope(record, includeResult: false);
+            var seq = _nextEventSequence++;
+            eventRecord = CreateEvent("operation.started", record.Summary, seq);
+            AppendEventLocked(eventRecord);
+            handler = EventPublished;
+            if (returnEnvelope)
+                stored = HydrateEnvelope(record, includeResult: false);
         }
 
-        Publish(CreateEvent("operation.started", stored));
+        if (handler != null)
+            handler.Invoke(CloneEvent(eventRecord));
         return stored;
     }
 
     public OperationEnvelope RecordCompleted(OperationEnvelope envelope)
     {
+        return RecordCompletedCore(envelope, returnEnvelope: true);
+    }
+
+    internal void RecordCompletedNoReturn(OperationEnvelope envelope)
+    {
+        RecordCompletedCore(envelope, returnEnvelope: false);
+    }
+
+    private OperationEnvelope RecordCompletedCore(OperationEnvelope envelope, bool returnEnvelope)
+    {
         if (envelope == null)
             throw new ArgumentNullException(nameof(envelope));
 
-        OperationEnvelope stored;
-        lock (_gate)
+        object precomputedSnapshot = null;
+        var snapshotTruncated = false;
+        var hasSnapshot = envelope.Result != null;
+        if (hasSnapshot)
         {
-            var record = MergeWithExisting(envelope);
-            _operationsById[envelope.OperationId] = record;
-            PromoteOperation(envelope.OperationId);
-            TrimOperations();
-            stored = HydrateEnvelope(record, includeResult: true);
+            // Snapshot outside _gate so reflection/traversal never stalls concurrent readers or writers.
+            var snapshotContext = new SnapshotContext(_maxSnapshotDepth, _maxSnapshotCollectionItems, _maxSnapshotStringLength);
+            precomputedSnapshot = SnapshotValue(envelope.Result, depth: 0, snapshotContext);
+            snapshotTruncated = snapshotContext.Truncated;
         }
 
-        Publish(CreateEvent(GetEventType(stored), stored));
+        OperationEventRecord eventRecord;
+        Action<OperationEventRecord> handler;
+        OperationEnvelope stored = null;
+        lock (_gate)
+        {
+            var record = MergeWithExisting(envelope, precomputedSnapshot, snapshotTruncated, hasSnapshot);
+            _operationsById[envelope.OperationId] = record;
+            PromoteOperation(envelope.OperationId, record);
+            TrimOperations();
+            var seq = _nextEventSequence++;
+            eventRecord = CreateEvent(GetEventType(record.Summary), record.Summary, seq);
+            AppendEventLocked(eventRecord);
+            handler = EventPublished;
+            if (returnEnvelope)
+                stored = HydrateEnvelope(record, includeResult: true);
+        }
+
+        if (handler != null)
+            handler.Invoke(CloneEvent(eventRecord));
         return stored;
     }
 
@@ -267,22 +341,31 @@ public sealed class OperationJournal
 
         lock (_gate)
         {
-            IEnumerable<OperationEventRecord> query = _events;
-            if (string.IsNullOrWhiteSpace(eventType) == false)
-                query = query.Where(entry => string.Equals(entry.EventType, eventType, StringComparison.Ordinal));
-            if (afterSequence > 0)
-                query = query.Where(entry => entry.Sequence > afterSequence);
-            if (string.IsNullOrWhiteSpace(operationId) == false)
-                query = query.Where(entry => string.Equals(entry.OperationId, operationId, StringComparison.Ordinal));
+            var result = new List<OperationEventRecord>(Math.Min(limit, _eventsCount));
+            var hasEventType = !string.IsNullOrWhiteSpace(eventType);
+            var hasOperationId = !string.IsNullOrWhiteSpace(operationId);
 
-            return query
-                .Take(limit)
-                .Select(CloneEvent)
-                .ToList();
+            for (var i = 0; i < _eventsCount && result.Count < limit; i++)
+            {
+                var idx = _eventsHead - i;
+                if (idx < 0)
+                    idx += _maxEvents;
+                var entry = _eventsRing[idx];
+                if (afterSequence > 0 && entry.Sequence <= afterSequence)
+                    break;
+                if (hasEventType && !string.Equals(entry.EventType, eventType, StringComparison.Ordinal))
+                    continue;
+                if (hasOperationId && !string.Equals(entry.OperationId, operationId, StringComparison.Ordinal))
+                    continue;
+
+                result.Add(CloneEvent(entry));
+            }
+
+            return result;
         }
     }
 
-    private OperationRecord MergeWithExisting(OperationEnvelope envelope)
+    private OperationRecord MergeWithExisting(OperationEnvelope envelope, object precomputedSnapshot, bool snapshotTruncated, bool hasSnapshot)
     {
         var previous = _operationsById.TryGetValue(envelope.OperationId, out var existing)
             ? existing
@@ -300,25 +383,24 @@ public sealed class OperationJournal
 
         var record = previous ?? new OperationRecord();
         record.Summary = summary;
-        UpdateRetainedResult(envelope.OperationId, record, envelope.Result);
+        UpdateRetainedResult(envelope.OperationId, record, precomputedSnapshot, snapshotTruncated, hasSnapshot);
         record.Summary.HasResult = record.RetainedResult != null;
         record.Summary.ResultWasTruncated = record.ResultWasTruncated;
         return record;
     }
 
-    private void UpdateRetainedResult(string operationId, OperationRecord record, object result)
+    private void UpdateRetainedResult(string operationId, OperationRecord record, object precomputedSnapshot, bool snapshotTruncated, bool hasSnapshot)
     {
-        if (result == null)
+        if (!hasSnapshot)
         {
             ClearRetainedResult(operationId, record);
             return;
         }
 
-        var snapshotContext = new SnapshotContext(_maxSnapshotDepth, _maxSnapshotCollectionItems, _maxSnapshotStringLength);
-        record.RetainedResult = SnapshotValue(result, depth: 0, snapshotContext);
-        record.ResultWasTruncated = snapshotContext.Truncated;
+        record.RetainedResult = precomputedSnapshot;
+        record.ResultWasTruncated = snapshotTruncated;
         record.RetainedAtUtc = DateTimeOffset.UtcNow;
-        PromoteRetainedResult(operationId);
+        PromoteRetainedResult(operationId, record);
         TrimRetainedResults();
     }
 
@@ -327,29 +409,58 @@ public sealed class OperationJournal
         record.RetainedResult = null;
         record.ResultWasTruncated = false;
         record.RetainedAtUtc = null;
-        _retainedResultOrder.Remove(operationId);
+        if (record.RetainedResultOrderNode != null)
+        {
+            _retainedResultOrder.Remove(record.RetainedResultOrderNode);
+            record.RetainedResultOrderNode = null;
+        }
     }
 
-    private void PromoteOperation(string operationId)
+    private void PromoteOperation(string operationId, OperationRecord record)
     {
-        _operationOrder.Remove(operationId);
-        _operationOrder.Insert(0, operationId);
+        if (record.OperationOrderNode != null)
+        {
+            if (ReferenceEquals(_operationOrder.First, record.OperationOrderNode))
+                return;
+            _operationOrder.Remove(record.OperationOrderNode);
+            _operationOrder.AddFirst(record.OperationOrderNode);
+            return;
+        }
+
+        record.OperationOrderNode = _operationOrder.AddFirst(operationId);
     }
 
-    private void PromoteRetainedResult(string operationId)
+    private void PromoteRetainedResult(string operationId, OperationRecord record)
     {
-        _retainedResultOrder.Remove(operationId);
-        _retainedResultOrder.Insert(0, operationId);
+        if (record.RetainedResultOrderNode != null)
+        {
+            if (ReferenceEquals(_retainedResultOrder.First, record.RetainedResultOrderNode))
+                return;
+            _retainedResultOrder.Remove(record.RetainedResultOrderNode);
+            _retainedResultOrder.AddFirst(record.RetainedResultOrderNode);
+            return;
+        }
+
+        record.RetainedResultOrderNode = _retainedResultOrder.AddFirst(operationId);
     }
 
     private void TrimOperations()
     {
         while (_operationOrder.Count > _maxOperations)
         {
-            var removeId = _operationOrder[_operationOrder.Count - 1];
-            _operationOrder.RemoveAt(_operationOrder.Count - 1);
-            _retainedResultOrder.Remove(removeId);
-            _operationsById.Remove(removeId);
+            var last = _operationOrder.Last;
+            var removeId = last.Value;
+            _operationOrder.RemoveLast();
+            if (_operationsById.TryGetValue(removeId, out var removed))
+            {
+                removed.OperationOrderNode = null;
+                if (removed.RetainedResultOrderNode != null)
+                {
+                    _retainedResultOrder.Remove(removed.RetainedResultOrderNode);
+                    removed.RetainedResultOrderNode = null;
+                }
+                _operationsById.Remove(removeId);
+            }
         }
     }
 
@@ -357,10 +468,12 @@ public sealed class OperationJournal
     {
         while (_retainedResultOrder.Count > _maxRetainedResults)
         {
-            var removeId = _retainedResultOrder[_retainedResultOrder.Count - 1];
-            _retainedResultOrder.RemoveAt(_retainedResultOrder.Count - 1);
+            var last = _retainedResultOrder.Last;
+            var removeId = last.Value;
+            _retainedResultOrder.RemoveLast();
             if (_operationsById.TryGetValue(removeId, out var record))
             {
+                record.RetainedResultOrderNode = null;
                 record.RetainedResult = null;
                 record.ResultWasTruncated = false;
                 record.RetainedAtUtc = null;
@@ -370,21 +483,23 @@ public sealed class OperationJournal
         }
     }
 
-    private void Publish(OperationEventRecord eventRecord)
+    private void AppendEventLocked(OperationEventRecord eventRecord)
     {
-        Action<OperationEventRecord> handler;
-
-        lock (_gate)
+        if (_eventsCount == 0)
         {
-            eventRecord.Sequence = _nextEventSequence++;
-            _events.Insert(0, eventRecord);
-            if (_events.Count > _maxEvents)
-                _events.RemoveRange(_maxEvents, _events.Count - _maxEvents);
-
-            handler = EventPublished;
+            _eventsHead = 0;
+            _eventsRing[0] = eventRecord;
+            _eventsCount = 1;
         }
-
-        handler?.Invoke(CloneEvent(eventRecord));
+        else
+        {
+            _eventsHead++;
+            if (_eventsHead == _maxEvents)
+                _eventsHead = 0;
+            _eventsRing[_eventsHead] = eventRecord;
+            if (_eventsCount < _maxEvents)
+                _eventsCount++;
+        }
     }
 
     private OperationEnvelope HydrateEnvelope(OperationRecord record, bool includeResult)
@@ -410,11 +525,12 @@ public sealed class OperationJournal
         };
     }
 
-    private static OperationEventRecord CreateEvent(string eventType, OperationEnvelope envelope)
+    private static OperationEventRecord CreateEvent(string eventType, OperationEnvelope envelope, long sequence)
     {
         return new OperationEventRecord
         {
-            EventId = "evt_" + Guid.NewGuid().ToString("N"),
+            Sequence = sequence,
+            EventId = "evt_" + ProcessSalt + "_" + System.Threading.Interlocked.Increment(ref _nextGlobalEventId).ToString(CultureInfo.InvariantCulture),
             EventType = eventType,
             OperationId = envelope.OperationId,
             CapabilityId = envelope.CapabilityId,
@@ -622,19 +738,48 @@ public sealed class OperationJournal
         return snapshot;
     }
 
+    private static PropertyGetter[] CompilePropertyGetters(Type type)
+    {
+        var props = type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
+            .OrderBy(property => property.Name, StringComparer.Ordinal)
+            .ToArray();
+
+        var getters = new PropertyGetter[props.Length];
+        for (var i = 0; i < props.Length; i++)
+        {
+            var prop = props[i];
+            Func<object, object> getter;
+            try
+            {
+                var param = Expression.Parameter(typeof(object), "target");
+                var cast = Expression.Convert(param, type);
+                var access = Expression.Property(cast, prop);
+                var box = Expression.Convert(access, typeof(object));
+                getter = Expression.Lambda<Func<object, object>>(box, param).Compile();
+            }
+            catch
+            {
+                var captured = prop;
+                getter = target => captured.GetValue(target);
+            }
+
+            getters[i] = new PropertyGetter(prop.Name, getter);
+        }
+
+        return getters;
+    }
+
     private static Dictionary<string, object> SnapshotObject(object value, int depth, SnapshotContext context)
     {
         var type = value.GetType();
-        var snapshot = new Dictionary<string, object>(StringComparer.Ordinal);
-        var properties = type
-            .GetProperties(BindingFlags.Instance | BindingFlags.Public)
-            .Where(property => property.CanRead && property.GetIndexParameters().Length == 0)
-            .OrderBy(property => property.Name, StringComparer.Ordinal)
-            .ToList();
+        var properties = ReadablePropertiesCache.GetOrAdd(type, CompilePropertyGetters);
 
+        var snapshot = new Dictionary<string, object>(Math.Min(properties.Length, context.MaxCollectionItems), StringComparer.Ordinal);
         var count = 0;
-        foreach (var property in properties)
+        for (var i = 0; i < properties.Length; i++)
         {
+            var property = properties[i];
             if (count >= context.MaxCollectionItems)
             {
                 context.Truncated = true;
@@ -645,7 +790,7 @@ public sealed class OperationJournal
             object propertyValue;
             try
             {
-                propertyValue = property.GetValue(value);
+                propertyValue = property.Get(value);
             }
             catch (Exception ex)
             {

@@ -345,7 +345,7 @@ Playback default: RimWorld's private `TickManager.UltraSpeedBoost` is left off, 
 - `rimworld/list_architect_categories` - List RimWorld Architect categories using stable category ids
 - `rimworld/list_architect_designators` - List Architect designators for one category, flattening dropdown widgets into actionable child designators
 - `rimworld/select_architect_designator` - Select an Architect designator by stable id without relying on foreground UI interaction
-- `rimworld/apply_architect_designator` - Apply an Architect designator to one cell or a rectangle, with optional dry-run validation, material and rotation; zone designators create a new zone unless `rimworld/set_zone_target` chose an existing one
+- `rimworld/apply_architect_designator` - Apply an Architect designator to one cell or a rectangle with optional dry-run, material, and rotation
 - `rimworld/list_zones` - List current-map zones such as stockpiles and growing zones
 - `rimworld/list_areas` - List current-map areas such as home, roof, snow-clear, and allowed areas
 - `rimworld/create_allowed_area` - Create a new allowed area and optionally make it the selected allowed-area target
@@ -355,11 +355,11 @@ Playback default: RimWorld's private `TickManager.UltraSpeedBoost` is left off, 
 - `rimworld/delete_area` - Delete a mutable area such as a custom allowed area
 - `rimworld/delete_zone` - Delete an existing zone by id
 - `rimworld/list_plans` - List current-map plans (the planning marks players draw to outline intended building areas) with bounds and shape
-- `rimworld/get_map_summary` - Read the current map in one call: date, weather, temperature, active game conditions, wealth and pawn counts
-- `rimworld/get_cell_info` - Inspect one map cell, including things, blueprints, frames, designations, zones, and areas
-- `rimworld/list_power_nets` - List the current map's power nets with produced and consumed watts, stored energy, battery capacity and connected buildings
-- `rimworld/list_buildings` - List the current map's buildings with position, covered cells, rotation, faction, hit points, power state, forbidden state and door state, filtered by def, architect category or player ownership
-- `rimworld/get_cells_info` - Inspect every map cell in a rectangle up to 1024 cells, including things, blueprints, frames, designations, zones, and areas
+- `rimworld/get_map_summary` - Read current map date, weather, temperature, active conditions, wealth, and pawn counts
+- `rimworld/get_cell_info` - Inspect one map cell including terrain, things, blueprints, frames, designations, zones, and areas
+- `rimworld/list_power_nets` - List current-map power nets with watts, stored energy, battery capacity, and connected buildings
+- `rimworld/list_buildings` - List current-map buildings and construction frames filtered by def, category, or player ownership
+- `rimworld/get_cells_info` - Inspect every map cell in a rectangle up to 1024 cells
 - `rimworld/find_random_cell_near` - Use RimWorld's expanding-radius random cell search to find a nearby cell or footprint that satisfies generic map criteria
 - `rimworld/flood_fill_cells` - Analyze a contiguous area from one root cell using RimWorld's generic cell flood-fill algorithm and the same reusable footprint criteria as find_random_cell_near
 
@@ -371,7 +371,7 @@ Playback default: RimWorld's private `TickManager.UltraSpeedBoost` is left off, 
 - `rimworld/close_main_tab` - Close the currently open RimWorld main tab, optionally asserting which tab is open first
 - `rimworld/list_inspect_tabs` - List the current selection's dynamic RimWorld inspect tabs such as Health, Needs, Gear, and mod-provided tabs with stable selection-scoped inspect-tab ids
 - `rimworld/open_inspect_tab` - Open one current RimWorld inspect tab by inspect-tab id, translated label, label key, tutor tag, or .NET type name
-- `rimworld/get_ui_layout` - Capture a generic structured layout snapshot of the current dialogs, windows, main tabs, dynamic inspect tab strip, or selected gizmo grid, including actionable controls, crop-ready screen rects, and scroll-view metadata
+- `rimworld/get_ui_layout` - Capture a structured layout snapshot of open windows, tabs, or gizmos with screen rects and target ids
 - `rimworld/click_ui_target` - Activate an actionable UI control target returned by `rimworld/get_ui_layout` on the next real draw frame
 - `rimworld/set_text_field` - Write text into a text_field `ui-element` target returned by `rimworld/get_ui_layout`, either instantly or typed character by character through the live widget path
 - `rimworld/press_key` - Dispatch a synthetic key press through RimWorld's root OnGUI pass, or into the contents of one window
@@ -394,18 +394,18 @@ Playback default: RimWorld's private `TickManager.UltraSpeedBoost` is left off, 
 ### Selection And Colony State
 
 - `rimworld/list_colonists` - List player-controlled colonists available for selection and drafting, including stable pawn ids
-- `rimworld/list_pawns` - List every spawned pawn on the current map with its role, faction, position and job
+- `rimworld/list_pawns` - List every living pawn on the current map with role, faction, position, and job
 - `rimworld/clear_selection` - Clear the current map selection
 - `rimworld/select_pawn` - Select a single colonist by name or stable pawn id
 - `rimworld/deselect_pawn` - Deselect a single selected pawn by name or stable pawn id
 - `rimworld/set_draft` - Draft or undraft a colonist by name or stable pawn id
-- `rimworld/get_pawn_details` - Read one pawn of any faction by name or stable pawn id: skills with base level, aptitude and disabled state, current job, job queue, needs, hediffs, traits and work priorities
+- `rimworld/get_pawn_details` - Read one pawn's identity, skills, job, needs, hediffs, traits, and work priorities
 - `rimworld/get_selected_pawn_inventory_state` - Read the selected pawn's carried thing and inventory contents, including Pick Up And Haul tracked items when available
 
 ### Selection Semantics And Notifications
 
 - `rimworld/get_selection_semantics` - Get structured details for the current selection, including inspect strings, inspect-tab types, and the current selection fingerprint
-- `rimworld/list_selected_gizmos` - List the current selection's actionable grouped gizmos using deterministic selection-scoped gizmo ids
+- `rimworld/list_selected_gizmos` - List the current selection's actionable grouped gizmos
 - `rimworld/execute_gizmo` - Execute one grouped gizmo for the current selection by gizmo id returned from `rimworld/list_selected_gizmos`
 - `rimworld/list_messages` - List live RimWorld messages with native message ids and structured look-target metadata
 - `rimworld/list_letters` - List current letter-stack entries with native letter ids, semantic letter content, and structured look-target metadata

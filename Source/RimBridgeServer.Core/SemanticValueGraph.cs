@@ -13,6 +13,8 @@ public sealed class SemanticValueGraphOptions
     public int MaxDepth { get; set; } = 4;
 
     public int MaxCollectionEntries { get; set; } = 32;
+
+    public bool IncludeStaticFields { get; set; }
 }
 
 public sealed class SemanticValueNode
@@ -129,9 +131,10 @@ public static class SemanticValueGraph
         Type effectiveType)
     {
         var children = new List<SemanticValueNode>();
-        foreach (var field in EnumerateSerializableFields(effectiveType))
+        var includeStatic = options.IncludeStaticFields && depth == 0;
+        foreach (var field in EnumerateSerializableFields(effectiveType, includeStatic))
         {
-            var childValue = field.GetValue(value);
+            var childValue = field.GetValue(field.IsStatic ? null : value);
             children.Add(DescribeNode(
                 childValue,
                 field.Name,
@@ -237,7 +240,7 @@ public static class SemanticValueGraph
         };
     }
 
-    private static IReadOnlyList<FieldInfo> EnumerateSerializableFields(Type type)
+    private static IReadOnlyList<FieldInfo> EnumerateSerializableFields(Type type, bool includeStaticDeclared)
     {
         var fields = new List<FieldInfo>();
         var current = type;
@@ -251,6 +254,21 @@ public static class SemanticValueGraph
                     && field.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false) == false
                     && typeof(Delegate).IsAssignableFrom(field.FieldType) == false));
             current = current.BaseType;
+        }
+
+        if (includeStaticDeclared)
+        {
+            var seenNames = new HashSet<string>(fields.Select(f => f.Name), StringComparer.Ordinal);
+            foreach (var field in type.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly))
+            {
+                if (field.IsLiteral
+                    || field.IsInitOnly
+                    || field.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false)
+                    || typeof(Delegate).IsAssignableFrom(field.FieldType)
+                    || !seenNames.Add(field.Name))
+                    continue;
+                fields.Add(field);
+            }
         }
 
         return fields
