@@ -446,7 +446,7 @@ internal static partial class RimBridgeUiWorkbench
     internal const string SelectionGizmosSurfaceId = "selection-gizmos";
     internal const string TilePickerSurfaceId = "tile-picker";
 
-    public static object GetUiLayoutResponse(string surfaceId = null, int timeoutMs = 2000, bool includeOffscreen = false, int offset = 0)
+    public static object GetUiLayoutResponse(string surfaceId = null, int timeoutMs = 2000, bool includeOffscreen = false, int offset = 0, bool actionableOnly = false)
     {
         timeoutMs = timeoutMs <= 0 ? 2000 : timeoutMs;
 
@@ -475,7 +475,7 @@ internal static partial class RimBridgeUiWorkbench
         }
 
         var snapshot = request.Completion.Task.GetAwaiter().GetResult();
-        return DescribeLayout(snapshot, includeOffscreen, offset);
+        return DescribeLayout(snapshot, includeOffscreen, offset, actionableOnly, requestedSurfaceId: surfaceId);
     }
 
     public static object ClickUiTargetResponse(string targetId, int timeoutMs = 2000, string button = "left", string modifiers = null)
@@ -486,15 +486,35 @@ internal static partial class RimBridgeUiWorkbench
         if (!ContextMenuCapabilityModule.TryParseModifiers(modifiers, out var parsedModifiers, out _, out var modifierError))
             return new { success = false, command = "click_ui_target", changed = false, message = modifierError, targetId };
 
-        var before = RimBridgeMainThread.Invoke(RimWorldInput.GetUiState, timeoutMs: 5000);
-
+        UiStateSnapshot before = null;
+        var invokeAborted = false;
+        ClickRequest queuedRequest = null;
         ClickRequest request;
         try
         {
-            request = RimBridgeMainThread.Invoke(() => QueueClick(targetId, parsedButton, parsedModifiers), timeoutMs: 5000);
+            request = RimBridgeMainThread.Invoke(() =>
+            {
+                lock (Sync)
+                {
+                    if (invokeAborted)
+                        throw new OperationCanceledException("Click aborted after main-thread timeout.");
+                }
+
+                before = RimWorldInput.GetUiState();
+                return QueueClick(targetId, parsedButton, parsedModifiers, () => invokeAborted, r => queuedRequest = r);
+            }, timeoutMs: 5000);
         }
         catch (Exception ex)
         {
+            lock (Sync)
+            {
+                invokeAborted = true;
+                if (queuedRequest != null && ReferenceEquals(_pendingClick, queuedRequest))
+                {
+                    _pendingClick = null;
+                    queuedRequest.Completion.TrySetCanceled();
+                }
+            }
             return new
             {
                 success = false,
@@ -502,8 +522,8 @@ internal static partial class RimBridgeUiWorkbench
                 changed = false,
                 message = ex.Message,
                 targetId,
-                before = RimWorldInput.DescribeUiState(before),
-                after = RimWorldInput.DescribeUiState(before)
+                before = before == null ? null : RimWorldInput.DescribeUiState(before),
+                after = before == null ? null : RimWorldInput.DescribeUiState(before)
             };
         }
 
@@ -1987,10 +2007,12 @@ internal static partial class RimBridgeUiWorkbench
         }
     }
 
-    private static ClickRequest QueueClick(string targetId, int button, EventModifiers modifiers)
+    private static ClickRequest QueueClick(string targetId, int button, EventModifiers modifiers, Func<bool> isAborted = null, Action<ClickRequest> onQueued = null)
     {
         lock (Sync)
         {
+            if (isAborted?.Invoke() == true)
+                throw new OperationCanceledException("Click aborted after main-thread timeout.");
             if (_pendingClick != null)
                 throw new InvalidOperationException("A UI target click is already pending.");
             if (_pendingScroll != null)
@@ -2027,6 +2049,7 @@ internal static partial class RimBridgeUiWorkbench
                 Modifiers = modifiers
             };
             _pendingClick = request;
+            onQueued?.Invoke(request);
             return request;
         }
     }
@@ -2557,10 +2580,10 @@ internal static partial class RimBridgeUiWorkbench
         };
     }
 
-    private static object DescribeLayout(UiLayoutSnapshot snapshot, bool includeOffscreen = false, int offset = 0)
+    private static object DescribeLayout(UiLayoutSnapshot snapshot, bool includeOffscreen = false, int offset = 0, bool actionableOnly = false, string requestedSurfaceId = null)
     {
         var entries = new List<(UiLayoutSurfaceSnapshot Surface, UiLayoutElementSnapshot Element)>();
-        var surfaceStats = new Dictionary<UiLayoutSurfaceSnapshot, (int Offscreen, int Filler, int Unlabelled)>();
+        var surfaceStats = new Dictionary<UiLayoutSurfaceSnapshot, (int Offscreen, int Filler, int Unlabelled)>(snapshot.Surfaces.Count);
         var inferredLabels = new Dictionary<UiLayoutElementSnapshot, InferredText>();
         foreach (var surface in snapshot.Surfaces)
         {
@@ -2584,6 +2607,9 @@ internal static partial class RimBridgeUiWorkbench
                     continue;
                 }
 
+                if (actionableOnly && !element.Actionable && element.Scroll == null)
+                    continue;
+
                 entries.Add((surface, element));
             }
 
@@ -2593,40 +2619,59 @@ internal static partial class RimBridgeUiWorkbench
         var described = ResponseBudget.TakePage(
             entries,
             offset,
-            entry => DescribeLayoutElement(entry.Element, inferredLabels.TryGetValue(entry.Element, out var inferred) ? inferred : default),
+            entry => DescribeLayoutElement(entry.Element, inferredLabels.TryGetValue(entry.Element, out var inferred) ? inferred : default, compact: actionableOnly),
             out var page);
-        var pageSurfaces = entries.Skip(Math.Max(0, offset)).Take(described.Count).Select(entry => entry.Surface).ToList();
+
+        var startOffset = Math.Max(0, Math.Min(offset, entries.Count));
+        var elementsBySurface = new Dictionary<UiLayoutSurfaceSnapshot, List<object>>(snapshot.Surfaces.Count);
+        for (var i = 0; i < described.Count; i++)
+        {
+            var surface = entries[startOffset + i].Surface;
+            if (!elementsBySurface.TryGetValue(surface, out var list))
+            {
+                list = new List<object>();
+                elementsBySurface[surface] = list;
+            }
+            list.Add(described[i]);
+        }
+
+        var hasExplicitSurface = !string.IsNullOrWhiteSpace(requestedSurfaceId);
+        var describedSurfaces = new List<object>(snapshot.Surfaces.Count);
+        foreach (var surface in snapshot.Surfaces)
+        {
+            elementsBySurface.TryGetValue(surface, out var elements);
+            if (actionableOnly && !hasExplicitSurface && (elements == null || elements.Count == 0))
+                continue;
+
+            var stats = surfaceStats[surface];
+            describedSurfaces.Add(new
+            {
+                captureTargetId = surface.CaptureTargetId,
+                surfaceTargetId = surface.SurfaceTargetId,
+                surfaceKind = surface.SurfaceKind,
+                type = surface.Type,
+                title = surface.Title,
+                label = surface.Label,
+                semanticKind = string.IsNullOrWhiteSpace(surface.SemanticKind) ? null : surface.SemanticKind,
+                semanticDetails = surface.SemanticDetails,
+                screenRect = DescribeRect(surface.ScreenRect),
+                elementCount = surface.Elements.Count,
+                actionableElementCount = surface.Elements.Count(element => element.Actionable),
+                unlabelledActionableElementCount = stats.Unlabelled,
+                offscreenElementCount = stats.Offscreen,
+                omittedLayoutFillerCount = stats.Filler,
+                elements = elements ?? []
+            });
+        }
 
         return new
         {
             success = true,
             captureId = snapshot.CaptureId,
             capturedFrame = snapshot.CapturedFrame,
-            surfaceCount = snapshot.Surfaces.Count,
+            surfaceCount = describedSurfaces.Count,
             page,
-            surfaces = snapshot.Surfaces.Select(surface =>
-            {
-                var elements = described.Where((_, index) => ReferenceEquals(pageSurfaces[index], surface)).ToList();
-                var stats = surfaceStats[surface];
-                return new
-                {
-                    captureTargetId = surface.CaptureTargetId,
-                    surfaceTargetId = surface.SurfaceTargetId,
-                    surfaceKind = surface.SurfaceKind,
-                    type = surface.Type,
-                    title = surface.Title,
-                    label = surface.Label,
-                    semanticKind = string.IsNullOrWhiteSpace(surface.SemanticKind) ? null : surface.SemanticKind,
-                    semanticDetails = surface.SemanticDetails,
-                    screenRect = DescribeRect(surface.ScreenRect),
-                    elementCount = surface.Elements.Count,
-                    actionableElementCount = surface.Elements.Count(element => element.Actionable),
-                    unlabelledActionableElementCount = stats.Unlabelled,
-                    offscreenElementCount = stats.Offscreen,
-                    omittedLayoutFillerCount = stats.Filler,
-                    elements
-                };
-            }).ToList(),
+            surfaces = describedSurfaces,
             offscreenHint = includeOffscreen || surfaceStats.Values.All(stats => stats.Offscreen == 0)
                 ? null
                 : "Elements scrolled out of view are omitted; scroll with rimworld/scroll_ui_target or pass includeOffscreen=true."
@@ -2690,10 +2735,14 @@ internal static partial class RimBridgeUiWorkbench
 
     private static Dictionary<string, UiLayoutElementSnapshot> IndexElements(UiLayoutSurfaceSnapshot surface)
     {
-        return surface.Elements
-            .Where(element => string.IsNullOrEmpty(element.TargetId) == false)
-            .GroupBy(element => element.TargetId, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        var byId = new Dictionary<string, UiLayoutElementSnapshot>(surface.Elements.Count, StringComparer.Ordinal);
+        for (var i = 0; i < surface.Elements.Count; i++)
+        {
+            var element = surface.Elements[i];
+            if (!string.IsNullOrEmpty(element.TargetId) && !byId.ContainsKey(element.TargetId))
+                byId[element.TargetId] = element;
+        }
+        return byId;
     }
 
     // True when the game clips the element: it lies outside the viewport of a scroll view that contains it, or outside
@@ -2733,8 +2782,28 @@ internal static partial class RimBridgeUiWorkbench
         };
     }
 
-    private static object DescribeLayoutElement(UiLayoutElementSnapshot element, InferredText inferred = default)
+    private static object DescribeLayoutElement(UiLayoutElementSnapshot element, InferredText inferred = default, bool compact = false)
     {
+        if (compact)
+        {
+            return new
+            {
+                targetId = element.TargetId,
+                kind = element.Kind,
+                label = PlainText(inferred.Label ?? element.Label),
+                labelInferred = inferred.Label == null ? (bool?)null : true,
+                rowLabel = PlainText(inferred.Row),
+                columnLabel = PlainText(inferred.Column),
+                icon = element.Icon,
+                valueText = element.Kind == "text_field" ? element.ValueText : PlainText(element.ValueText),
+                range = element.Minimum.HasValue && element.Maximum.HasValue ? new { min = element.Minimum.Value, max = element.Maximum.Value } : null,
+                isChecked = element.Checked,
+                disabled = element.Disabled,
+                screenRect = DescribeRect(element.ScreenRect),
+                scroll = DescribeScroll(element.Scroll)
+            };
+        }
+
         return new
         {
             targetId = element.TargetId,

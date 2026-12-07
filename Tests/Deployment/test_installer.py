@@ -181,6 +181,7 @@ class InstallationTests(unittest.TestCase):
                 installer.ensure_stopped()
         self.assertEqual(run.call_args.args[0][0], 'tasklist')
 
+    @unittest.skipIf(os.name == 'nt', 'deploy-local-mod.sh POSIX ps-stub test requires a POSIX host')
     def test_normal_deployment_command_installs_only_disposable_target(self):
         binaries = self.base / 'bin'
         binaries.mkdir()

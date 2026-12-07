@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using Newtonsoft.Json;
 using RimBridgeServer.Core;
 
@@ -15,7 +17,18 @@ internal static class ResponseBudget
     public const int DefaultMaxChars = 30000;
 
     // Matches the agent-facing output, which drops null fields.
-    private static readonly JsonSerializerSettings MeasureSettings = new() { NullValueHandling = NullValueHandling.Ignore };
+    private static readonly JsonSerializerSettings MeasureSettings = new()
+    {
+        NullValueHandling = NullValueHandling.Ignore
+    };
+
+    [ThreadStatic]
+    private static JsonSerializer _measureSerializer;
+
+    private static JsonSerializer GetMeasureSerializer()
+    {
+        return _measureSerializer ??= JsonSerializer.Create(MeasureSettings);
+    }
 
     public static int CurrentMaxChars
     {
@@ -33,12 +46,17 @@ internal static class ResponseBudget
         var result = new List<object>();
         var used = 0;
         var index = start;
+        CountingTextWriter counter = budget != int.MaxValue ? new CountingTextWriter() : null;
+        JsonSerializer serializer = counter != null ? GetMeasureSerializer() : null;
         for (; index < items.Count; index++)
         {
             var projected = project(items[index]);
-            if (budget != int.MaxValue)
+            if (counter != null)
             {
-                var size = JsonConvert.SerializeObject(projected, MeasureSettings).Length + 1;
+                counter.Reset();
+                using (var jsonWriter = new JsonTextWriter(counter) { CloseOutput = false })
+                    serializer.Serialize(jsonWriter, projected);
+                var size = counter.Length + 1;
                 if (result.Count > 0 && used + size > budget)
                     break;
                 used += size;
@@ -49,6 +67,25 @@ internal static class ResponseBudget
 
         page = DescribePage(start, result.Count, items.Count, index < items.Count ? index : null);
         return result;
+    }
+
+    private sealed class CountingTextWriter : TextWriter
+    {
+        public int Length { get; private set; }
+
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public void Reset() => Length = 0;
+
+        public override void Write(char value) => Length++;
+
+        public override void Write(string value)
+        {
+            if (value != null)
+                Length += value.Length;
+        }
+
+        public override void Write(char[] buffer, int index, int count) => Length += count;
     }
 
     public static object DescribePage(int offset, int returned, int total, int? nextOffset)

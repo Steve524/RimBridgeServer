@@ -89,7 +89,8 @@ internal static class RimWorldModSettings
         var settings = SemanticValueGraph.Describe(mod.modSettings, new SemanticValueGraphOptions
         {
             MaxDepth = maxDepth,
-            MaxCollectionEntries = maxCollectionEntries
+            MaxCollectionEntries = maxCollectionEntries,
+            IncludeStaticFields = true
         });
 
         return new
@@ -151,7 +152,8 @@ internal static class RimWorldModSettings
         var root = SemanticValueGraph.Describe(mod.modSettings, new SemanticValueGraphOptions
         {
             MaxDepth = maxDepth,
-            MaxCollectionEntries = maxCollectionEntries
+            MaxCollectionEntries = maxCollectionEntries,
+            IncludeStaticFields = true
         });
 
         return new
@@ -233,7 +235,8 @@ internal static class RimWorldModSettings
         var root = SemanticValueGraph.Describe(mod.modSettings, new SemanticValueGraphOptions
         {
             MaxDepth = maxDepth,
-            MaxCollectionEntries = maxCollectionEntries
+            MaxCollectionEntries = maxCollectionEntries,
+            IncludeStaticFields = true
         });
 
         return new

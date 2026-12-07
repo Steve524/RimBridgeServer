@@ -952,6 +952,10 @@ internal sealed class LifecycleCapabilityModule
     {
         if (Current.Game == null)
             return new { success = false, message = "No game is currently loaded." };
+        if (Current.ProgramState != ProgramState.Playing)
+            return new { success = false, message = $"Cannot save while RimWorld programState is '{Current.ProgramState}'. Wait until the game reaches Playing." };
+        if (LongEventHandler.AnyEventNowOrWaiting)
+            return new { success = false, message = "Cannot save while a RimWorld long event is in progress. Wait for long events to finish first." };
         if (GameDataSaveLoader.SavingIsTemporarilyDisabled)
             return new { success = false, message = "RimWorld is temporarily blocking saves because a UI/window state or cutscene prevents saving." };
 

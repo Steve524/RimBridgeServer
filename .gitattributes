@@ -2,6 +2,8 @@
 # Set default behavior to automatically normalize line endings.
 ###############################################################################
 * text=auto
+LICENSE text eol=lf
+About/PublishedFileId.txt text eol=lf
 
 ###############################################################################
 # Exclude files from releases/exports

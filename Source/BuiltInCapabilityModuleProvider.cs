@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -16,6 +17,14 @@ namespace RimBridgeServer;
 
 internal sealed class BuiltInCapabilityModuleProvider : IRimBridgeCapabilityProvider
 {
+    private sealed class AliasMethodMetadata
+    {
+        public MethodInfo Method { get; set; }
+        public ToolAttribute Attribute { get; set; }
+    }
+
+    private static readonly ConcurrentDictionary<Type, Dictionary<string, AliasMethodMetadata>> AliasMetadataCache = new();
+
     private readonly string _category;
     private readonly object _module;
     private readonly OperationRunner _runner;
@@ -41,11 +50,11 @@ internal sealed class BuiltInCapabilityModuleProvider : IRimBridgeCapabilityProv
 
     private List<RimBridgeCapabilityRegistration> BuildRegistrations(Type aliasMetadataType)
     {
-        var metadataByMethodName = aliasMetadataType
-            .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
-            .Select(method => new { Method = method, Attribute = method.GetCustomAttribute<ToolAttribute>() })
-            .Where(entry => entry.Attribute != null)
-            .ToDictionary(entry => entry.Method.Name, entry => entry, StringComparer.Ordinal);
+        var metadataByMethodName = AliasMetadataCache.GetOrAdd(aliasMetadataType, static type =>
+            type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Select(method => new AliasMethodMetadata { Method = method, Attribute = method.GetCustomAttribute<ToolAttribute>() })
+                .Where(entry => entry.Attribute != null)
+                .ToDictionary(entry => entry.Method.Name, entry => entry, StringComparer.Ordinal));
 
         return _module.GetType()
             .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
@@ -55,7 +64,11 @@ internal sealed class BuiltInCapabilityModuleProvider : IRimBridgeCapabilityProv
             {
                 var metadata = metadataByMethodName[method.Name];
                 var descriptor = CreateDescriptor(method, metadata.Method, metadata.Attribute);
-                return new RimBridgeCapabilityRegistration(descriptor, (invocation, cancellationToken) => InvokeAsync(method, descriptor, invocation, cancellationToken));
+                var parameters = method.GetParameters();
+                var toolName = descriptor.Aliases.FirstOrDefault() ?? descriptor.Id;
+                var requiresMainThread = RequiresMainThread(descriptor.ExecutionKind);
+                return new RimBridgeCapabilityRegistration(descriptor, (invocation, cancellationToken) =>
+                    InvokeAsync(method, parameters, toolName, requiresMainThread, descriptor, invocation, cancellationToken));
             })
             .ToList();
     }
@@ -79,22 +92,44 @@ internal sealed class BuiltInCapabilityModuleProvider : IRimBridgeCapabilityProv
         };
     }
 
-    private Task<OperationEnvelope> InvokeAsync(MethodInfo method, CapabilityDescriptor descriptor, CapabilityInvocation invocation, CancellationToken cancellationToken)
+    private Task<OperationEnvelope> InvokeAsync(
+        MethodInfo method,
+        ParameterInfo[] parameters,
+        string toolName,
+        bool requiresMainThread,
+        CapabilityDescriptor descriptor,
+        CapabilityInvocation invocation,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var toolName = descriptor.Aliases.FirstOrDefault() ?? descriptor.Id;
         var refusal = MultiplayerToolPolicy.Refusal(toolName, invocation.Arguments);
         if (refusal != null)
             return Task.FromResult(OperationEnvelope.Completed(invocation.OperationId, descriptor.Id, invocation.RequestedAtUtc, refusal));
 
+        object[] boundArgs;
+        try
+        {
+            boundArgs = BindArguments(parameters, invocation.Arguments);
+        }
+        catch (Exception ex)
+        {
+            return Task.FromResult(OperationEnvelope.Failed(invocation.OperationId, descriptor.Id, invocation.RequestedAtUtc, new OperationError
+            {
+                Code = "arguments.invalid",
+                Message = ex.Message,
+                ExceptionType = ex.GetType().FullName ?? ex.GetType().Name,
+                Details = ex.ToString()
+            }));
+        }
+
         var sentBefore = RimBridgeMultiplayer.SentSequence;
-        var envelope = _runner.Run(() => method.Invoke(_module, BindArguments(method, invocation.Arguments)), new OperationExecutionOptions
+        var envelope = _runner.Run(() => method.Invoke(_module, boundArgs), new OperationExecutionOptions
         {
             OperationId = invocation.OperationId,
             CapabilityId = descriptor.Id,
             StartedAtUtc = invocation.RequestedAtUtc,
-            MarshalToMainThread = RequiresMainThread(descriptor.ExecutionKind),
+            MarshalToMainThread = requiresMainThread,
             // Use caller-level timeouts instead of an internal hard cap that can misclassify slow frames or large saves.
             TimeoutMs = 0,
             FailureCode = "capability.failed",
@@ -150,9 +185,11 @@ internal sealed class BuiltInCapabilityModuleProvider : IRimBridgeCapabilityProv
         return envelope;
     }
 
-    private static object[] BindArguments(MethodInfo method, IDictionary<string, object> arguments)
+    private static object[] BindArguments(ParameterInfo[] parameters, IDictionary<string, object> arguments)
     {
-        var parameters = method.GetParameters();
+        if (parameters.Length == 0)
+            return Array.Empty<object>();
+
         var result = new object[parameters.Length];
 
         for (var i = 0; i < parameters.Length; i++)

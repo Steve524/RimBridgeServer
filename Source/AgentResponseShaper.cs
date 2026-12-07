@@ -21,6 +21,16 @@ internal static class AgentResponseShaper
         "paused", "timeSpeed", "playable", "visualReady", "automationReady"
     ];
 
+    // Summary fields kept when compacting nested before/after UI state snapshots on UI action responses.
+    // Full window lists stay on top-level rimworld/get_ui_state responses.
+    private static readonly string[] KeptUiStateFields =
+    [
+        "programState", "activeDebugTool",
+        "windowCount", "topWindowType", "topWindowTitle", "focusedWindowType", "focusedWindowTitle",
+        "openMainTabId", "openMainTabLabel", "floatMenuOpen", "mainTabOpen", "worldViewOpen",
+        "nonImmediateDialogWindowOpen", "anyWindowAbsorbingAllInput", "anySearchWidgetFocused"
+    ];
+
     public static object Shape(Dictionary<string, object> values, OperationEnvelope envelope)
     {
         values["operation"] = DescribeOperation(envelope);
@@ -39,8 +49,11 @@ internal static class AgentResponseShaper
         else if (shaped["state"] == null)
             shaped["state"] = CurrentState();
 
-        CompactNestedStates(shaped, isRoot: true);
-        Prune(shaped);
+        var unchangedAction = shaped["changed"] is JValue changedVal
+            && changedVal.Type == JTokenType.Boolean
+            && !(bool)changedVal.Value;
+
+        CompactAndPrune(shaped, isRoot: true, dropUnchangedBefore: unchangedAction);
         return shaped;
     }
 
@@ -114,42 +127,68 @@ internal static class AgentResponseShaper
         }
     }
 
-    // Lifecycle and script results embed full state snapshots in nested objects (load, wait, step results).
-    private static void CompactNestedStates(JToken token, bool isRoot = false)
+    private static JObject CompactUiState(JObject uiState)
     {
-        if (token is JObject obj)
+        var compact = new JObject();
+        for (var i = 0; i < KeptUiStateFields.Length; i++)
         {
-            foreach (var property in obj.Properties().ToList())
-            {
-                if (!isRoot && property.Name == "state" && property.Value is JObject nested && nested["programState"] != null)
-                    property.Value = CompactState(nested, includeTick: false);
-                else if (!(isRoot && property.Name == "state"))
-                    CompactNestedStates(property.Value);
-            }
+            var field = KeptUiStateFields[i];
+            if (uiState[field] is { } value && !IsEmpty(value))
+                compact[field] = value;
         }
-        else if (token is JArray array)
-        {
-            foreach (var item in array)
-                CompactNestedStates(item);
-        }
+
+        return compact;
     }
 
-    private static void Prune(JToken token)
+    private static bool IsFullUiStateObject(JObject obj)
+    {
+        return obj["windowCount"] != null && obj["windows"] is JArray;
+    }
+
+    // Single-pass in-place compaction and pruning without allocating intermediate property lists.
+    private static void CompactAndPrune(JToken token, bool isRoot = false, bool dropUnchangedBefore = false)
     {
         if (token is JObject obj)
         {
-            foreach (var property in obj.Properties().ToList())
+            for (var node = obj.First; node != null;)
             {
-                if (IsEmpty(property.Value))
-                    property.Remove();
-                else
-                    Prune(property.Value);
+                var next = node.Next;
+                if (node is JProperty property)
+                {
+                    var name = property.Name;
+                    var value = property.Value;
+
+                    if (IsEmpty(value))
+                    {
+                        property.Remove();
+                    }
+                    else if (isRoot && dropUnchangedBefore && name == "before" && value is JObject beforeObj && IsFullUiStateObject(beforeObj))
+                    {
+                        property.Remove();
+                    }
+                    else if ((name == "before" || name == "after") && value is JObject uiObj && IsFullUiStateObject(uiObj))
+                    {
+                        property.Value = CompactUiState(uiObj);
+                    }
+                    else if (!isRoot && name == "state" && value is JObject nested && nested["programState"] != null)
+                    {
+                        var compacted = CompactState(nested, includeTick: false);
+                        CompactAndPrune(compacted);
+                        property.Value = compacted;
+                    }
+                    else
+                    {
+                        CompactAndPrune(value);
+                    }
+                }
+
+                node = next;
             }
         }
         else if (token is JArray array)
         {
-            foreach (var item in array)
-                Prune(item);
+            for (var i = 0; i < array.Count; i++)
+                CompactAndPrune(array[i]);
         }
     }
 

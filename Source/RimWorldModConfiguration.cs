@@ -197,7 +197,7 @@ internal static class RimWorldModConfiguration
                 ? $"{(enabled ? "Enabled" : "Disabled")} mod '{afterEntry?.Name ?? mod.Name}'."
                 : $"Mod '{afterEntry?.Name ?? mod.Name}' was already {(enabled ? "enabled" : "disabled")}.",
             mod = afterEntry == null ? null : ToResponseEntry(afterEntry),
-            configurationStatus = ToResponseStatus(after)
+            configurationStatus = ToResponseStatus(after, includeModLists: false)
         };
     }
 
@@ -274,7 +274,7 @@ internal static class RimWorldModConfiguration
                 ? $"Moved mod '{afterEntry?.Name ?? mod.Name}' to active load-order index {afterEntry?.ActiveLoadOrder ?? targetIndex}."
                 : $"Mod '{afterEntry?.Name ?? mod.Name}' was already at active load-order index {targetIndex}.",
             mod = afterEntry == null ? null : ToResponseEntry(afterEntry),
-            configurationStatus = ToResponseStatus(after)
+            configurationStatus = ToResponseStatus(after, includeModLists: false)
         };
     }
 
@@ -523,7 +523,7 @@ internal static class RimWorldModConfiguration
         return string.Concat(hash.Take(8).Select(static value => value.ToString("x2")));
     }
 
-    private static object ToResponseStatus(ModConfigurationSnapshot snapshot)
+    private static object ToResponseStatus(ModConfigurationSnapshot snapshot, bool includeModLists = true)
     {
         var sessionMatchesActive = snapshot.ActiveMods.Select(mod => mod.ModId)
             .SequenceEqual(snapshot.LoadedSessionMods.Select(mod => mod.ModId), StringComparer.Ordinal);
@@ -546,8 +546,8 @@ internal static class RimWorldModConfiguration
             currentConfigurationHash = snapshot.CurrentConfigurationHash,
             loadedSessionHash = snapshot.LoadedSessionHash,
             loadedSessionMatchesActive = sessionMatchesActive,
-            activeMods = snapshot.ActiveMods.Select(mod => ToCompactEntry(mod, includeRootDir: true)).ToList(),
-            loadedSessionMods = sessionMatchesActive ? null : snapshot.LoadedSessionMods.Select(mod => ToCompactEntry(mod, includeRootDir: true)).ToList()
+            activeMods = includeModLists ? snapshot.ActiveMods.Select(mod => ToCompactEntry(mod, includeRootDir: true)).ToList() : null,
+            loadedSessionMods = includeModLists && !sessionMatchesActive ? snapshot.LoadedSessionMods.Select(mod => ToCompactEntry(mod, includeRootDir: true)).ToList() : null
         };
     }
 

@@ -66,7 +66,7 @@ internal static class RimWorldDebugActions
 
         // A generated submenu such as Spawn thing... can hold thousands of children, so the list is paged.
         var children = GetChildren(node, includeHidden);
-        var page = ResponseBudget.TakePage(children, offset, child => DescribeNode(child), out var pageInfo);
+        var page = ResponseBudget.TakePage(children, offset, child => DescribeNode(child, compactChild: true), out var pageInfo);
         return new
         {
             success = true,
@@ -754,20 +754,46 @@ internal static class RimWorldDebugActions
         return 0;
     }
 
-    private static object DescribeNode(DebugActionNode node, string tabDefName = null)
+    private static object DescribeNode(DebugActionNode node, string tabDefName = null, bool compactChild = false)
     {
         PrepareStaticNode(node);
         var expandable = IsUnexpandedGenerated(node);
         var childCount = node.children?.Count ?? 0;
-        var visibleChildCount = node.children?.Count(child => child != null && child.VisibleNow) ?? 0;
-        var tabRootPath = ResolveTabRootPath(node);
-        var (tabId, tabTitle) = ResolveTabMetadata(tabRootPath, tabDefName);
         var assessment = DebugActionExecutionPolicy.Evaluate(
             childCount > 0 || expandable,
             node.actionType.ToString(),
             node.action != null,
             node.pawnAction != null);
         var attribute = node.sourceAttribute;
+
+        if (compactChild)
+        {
+            return new
+            {
+                path = node.Path,
+                label = node.LabelNow,
+                category = node.category ?? attribute?.category,
+                actionType = node.actionType.ToString(),
+                visible = node.VisibleNow,
+                active = node.ActiveNow,
+                on = node.On ? true : (bool?)null,
+                hasChildren = (childCount > 0 || expandable) ? true : (bool?)null,
+                expandable = expandable ? true : (bool?)null,
+                childCount = childCount > 0 ? childCount : (int?)null,
+                hasSettingsToggle = node.settingsField != null ? true : (bool?)null,
+                execution = new
+                {
+                    kind = assessment.Kind.ToString(),
+                    supported = assessment.Supported,
+                    reason = string.IsNullOrWhiteSpace(assessment.Reason) ? null : assessment.Reason,
+                    requiredTargetKind = string.IsNullOrWhiteSpace(assessment.RequiredTargetKind) ? null : assessment.RequiredTargetKind
+                }
+            };
+        }
+
+        var visibleChildCount = node.children?.Count(child => child != null && child.VisibleNow) ?? 0;
+        var tabRootPath = ResolveTabRootPath(node);
+        var (tabId, tabTitle) = ResolveTabMetadata(tabRootPath, tabDefName);
 
         return new
         {

@@ -723,7 +723,10 @@ internal sealed class ViewCapabilityModule
         string clipOutputSuffix = "__clip",
         string outputDirectory = null)
     {
-        var safeName = RimWorldState.SanitizeName(fileName, "rimbridge");
+        var trimmedName = fileName?.Trim();
+        if (!string.IsNullOrEmpty(trimmedName) && trimmedName.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+            trimmedName = trimmedName.Substring(0, trimmedName.Length - 4);
+        var safeName = RimWorldState.SanitizeName(trimmedName, "rimbridge");
         if (!TryResolveOutputDirectory(outputDirectory, out var resolvedOutputDirectory, out var outputDirectoryError))
         {
             return new ScreenshotCaptureResult

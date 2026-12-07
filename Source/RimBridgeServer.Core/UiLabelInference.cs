@@ -29,49 +29,91 @@ public static class UiLabelInference
     // would not name it.
     public const int MaxContainedLabels = 6;
 
+    private readonly struct LabelBox
+    {
+        public readonly float X;
+        public readonly float Y;
+        public readonly float Right;
+        public readonly float Bottom;
+        public readonly float CenterX;
+        public readonly float CenterY;
+        public readonly string Text;
+
+        public LabelBox(UiLabelInferenceItem item)
+        {
+            X = item.X;
+            Y = item.Y;
+            Right = item.X + item.Width;
+            Bottom = item.Y + item.Height;
+            CenterX = item.X + item.Width * 0.5f;
+            CenterY = item.Y + item.Height * 0.5f;
+            Text = item.LabelText.Trim();
+        }
+    }
+
     // Returns the inferred label for each item, or null. Uses screen rects in one coordinate space.
     public static string[] InferLabels(IReadOnlyList<UiLabelInferenceItem> items)
     {
         if (items == null)
             throw new ArgumentNullException(nameof(items));
 
-        var result = new string[items.Count];
-        var labels = new List<int>();
-        for (var index = 0; index < items.Count; index++)
+        var count = items.Count;
+        var result = new string[count];
+        var labelCount = 0;
+        for (var index = 0; index < count; index++)
         {
             if (!string.IsNullOrWhiteSpace(items[index].LabelText))
-                labels.Add(index);
+                labelCount++;
         }
 
-        if (labels.Count == 0)
+        if (labelCount == 0)
             return result;
 
-        for (var index = 0; index < items.Count; index++)
+        var labels = new LabelBox[labelCount];
+        var write = 0;
+        for (var index = 0; index < count; index++)
+        {
+            var item = items[index];
+            if (!string.IsNullOrWhiteSpace(item.LabelText))
+                labels[write++] = new LabelBox(item);
+        }
+
+        for (var index = 0; index < count; index++)
         {
             var button = items[index];
             if (!button.NeedsLabel || button.Width <= 0f || button.Height <= 0f)
                 continue;
 
+            var bx = button.X;
+            var by = button.Y;
+            var bRight = bx + button.Width;
+            var bBottom = by + button.Height;
             var contained = 0;
             var best = -1;
             var bestArea = 0f;
-            foreach (var labelIndex in labels)
+
+            for (var li = 0; li < labels.Length; li++)
             {
-                var label = items[labelIndex];
-                if (!ContainsCenter(button, label))
+                ref readonly var label = ref labels[li];
+                if (label.CenterX < bx || label.CenterX > bRight || label.CenterY < by || label.CenterY > bBottom)
                     continue;
 
                 contained++;
-                var area = IntersectionArea(button, label);
+                if (contained > MaxContainedLabels)
+                    break;
+
+                var iw = Math.Min(bRight, label.Right) - Math.Max(bx, label.X);
+                var ih = Math.Min(bBottom, label.Bottom) - Math.Max(by, label.Y);
+                var area = iw <= 0f || ih <= 0f ? 0f : iw * ih;
                 if (best < 0 || area > bestArea)
                 {
-                    best = labelIndex;
+                    best = li;
                     bestArea = area;
                 }
             }
 
             if (best >= 0 && contained <= MaxContainedLabels)
-                result[index] = items[best].LabelText.Trim();
+                result[index] = labels[best].Text;
         }
 
         return result;
@@ -87,58 +129,71 @@ public static class UiLabelInference
         if (labels == null || labels.Length != items.Count)
             throw new ArgumentException("labels must have one entry for each item.", nameof(labels));
 
-        var rows = new string[items.Count];
-        var columns = new string[items.Count];
-        var labelItems = new List<UiLabelInferenceItem>();
-        foreach (var item in items)
+        var count = items.Count;
+        var rows = new string[count];
+        var columns = new string[count];
+        var labelCount = 0;
+        for (var i = 0; i < count; i++)
         {
-            if (!string.IsNullOrWhiteSpace(item.LabelText))
-                labelItems.Add(item);
+            if (!string.IsNullOrWhiteSpace(items[i].LabelText))
+                labelCount++;
         }
 
-        for (var index = 0; index < items.Count; index++)
+        if (labelCount == 0)
+            return (rows, columns);
+
+        var labelBoxes = new LabelBox[labelCount];
+        var write = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var item = items[i];
+            if (!string.IsNullOrWhiteSpace(item.LabelText))
+                labelBoxes[write++] = new LabelBox(item);
+        }
+
+        for (var index = 0; index < count; index++)
         {
             var button = items[index];
             if (!button.NeedsLabel || labels[index] != null || button.Width <= 0f || button.Height <= 0f)
                 continue;
 
-            var centerX = button.X + button.Width / 2f;
-            var centerY = button.Y + button.Height / 2f;
-            UiLabelInferenceItem row = null;
-            UiLabelInferenceItem column = null;
-            foreach (var label in labelItems)
+            var bx = button.X;
+            var by = button.Y;
+            var centerX = bx + button.Width * 0.5f;
+            var centerY = by + button.Height * 0.5f;
+            var bestRowIdx = -1;
+            var bestRowRight = float.MinValue;
+            var bestColIdx = -1;
+            var bestColBottom = float.MinValue;
+
+            for (var li = 0; li < labelBoxes.Length; li++)
             {
-                if (centerY >= label.Y && centerY <= label.Y + label.Height && label.X + label.Width <= button.X + 1f)
+                ref readonly var label = ref labelBoxes[li];
+                if (centerY >= label.Y && centerY <= label.Bottom && label.Right <= bx + 1f)
                 {
-                    if (row == null || label.X + label.Width > row.X + row.Width)
-                        row = label;
+                    if (bestRowIdx < 0 || label.Right > bestRowRight)
+                    {
+                        bestRowIdx = li;
+                        bestRowRight = label.Right;
+                    }
                 }
 
-                if (centerX >= label.X && centerX <= label.X + label.Width && label.Y + label.Height <= button.Y + 1f)
+                if (centerX >= label.X && centerX <= label.Right && label.Bottom <= by + 1f)
                 {
-                    if (column == null || label.Y + label.Height > column.Y + column.Height)
-                        column = label;
+                    if (bestColIdx < 0 || label.Bottom > bestColBottom)
+                    {
+                        bestColIdx = li;
+                        bestColBottom = label.Bottom;
+                    }
                 }
             }
 
-            rows[index] = row?.LabelText.Trim();
-            columns[index] = column?.LabelText.Trim();
+            if (bestRowIdx >= 0)
+                rows[index] = labelBoxes[bestRowIdx].Text;
+            if (bestColIdx >= 0)
+                columns[index] = labelBoxes[bestColIdx].Text;
         }
 
         return (rows, columns);
-    }
-
-    private static bool ContainsCenter(UiLabelInferenceItem outer, UiLabelInferenceItem inner)
-    {
-        var centerX = inner.X + inner.Width / 2f;
-        var centerY = inner.Y + inner.Height / 2f;
-        return centerX >= outer.X && centerX <= outer.X + outer.Width && centerY >= outer.Y && centerY <= outer.Y + outer.Height;
-    }
-
-    private static float IntersectionArea(UiLabelInferenceItem a, UiLabelInferenceItem b)
-    {
-        var width = Math.Min(a.X + a.Width, b.X + b.Width) - Math.Max(a.X, b.X);
-        var height = Math.Min(a.Y + a.Height, b.Y + b.Height) - Math.Max(a.Y, b.Y);
-        return width <= 0f || height <= 0f ? 0f : width * height;
     }
 }

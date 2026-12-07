@@ -46,12 +46,13 @@ public static class ObjectPathUpdater
             return root;
 
         object current = root;
-        foreach (var segment in segments)
+        for (var i = 0; i < segments.Count; i++)
         {
+            var segment = segments[i];
             if (!segment.IsIndex)
             {
-                var field = ResolveField(current.GetType(), segment.MemberName);
-                current = field.GetValue(current);
+                var field = ResolveField(current.GetType(), segment.MemberName, allowStaticDeclared: i == 0);
+                current = field.GetValue(field.IsStatic ? null : current);
             }
             else
             {
@@ -108,12 +109,13 @@ public static class ObjectPathUpdater
             var nextSegment = segments[i + 1];
             if (!segment.IsIndex)
             {
-                var field = ResolveField(current.GetType(), segment.MemberName);
-                var child = field.GetValue(current);
+                var field = ResolveField(current.GetType(), segment.MemberName, allowStaticDeclared: i == 0);
+                var targetInstance = field.IsStatic ? null : current;
+                var child = field.GetValue(targetInstance);
                 if (child == null)
                 {
                     child = CreateContainer(field.FieldType);
-                    field.SetValue(current, child);
+                    field.SetValue(targetInstance, child);
                 }
 
                 current = child;
@@ -126,11 +128,12 @@ public static class ObjectPathUpdater
         var last = segments[segments.Count - 1];
         if (!last.IsIndex)
         {
-            var field = ResolveField(current.GetType(), last.MemberName);
+            var field = ResolveField(current.GetType(), last.MemberName, allowStaticDeclared: segments.Count == 1);
+            var targetInstance = field.IsStatic ? null : current;
             return new TargetAccessor(
                 field.FieldType,
-                () => field.GetValue(current),
-                assigned => field.SetValue(current, assigned));
+                () => field.GetValue(targetInstance),
+                assigned => field.SetValue(targetInstance, assigned));
         }
 
         return ResolveIndexedTarget(current, last.Index);
@@ -193,7 +196,7 @@ public static class ObjectPathUpdater
         return list[index];
     }
 
-    private static FieldInfo ResolveField(Type type, string memberName)
+    private static FieldInfo ResolveField(Type type, string memberName, bool allowStaticDeclared = false)
     {
         var current = type;
         while (current != null && current != typeof(object))
@@ -205,6 +208,13 @@ public static class ObjectPathUpdater
             current = current.BaseType;
         }
 
+        if (allowStaticDeclared)
+        {
+            var staticExact = type.GetField(memberName, BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            if (staticExact != null && !staticExact.IsLiteral && !staticExact.IsInitOnly)
+                return staticExact;
+        }
+
         current = type;
         while (current != null && current != typeof(object))
         {
@@ -214,6 +224,14 @@ public static class ObjectPathUpdater
                 return ignoreCase;
 
             current = current.BaseType;
+        }
+
+        if (allowStaticDeclared)
+        {
+            var staticIgnoreCase = type.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .FirstOrDefault(field => !field.IsLiteral && !field.IsInitOnly && string.Equals(field.Name, memberName, StringComparison.OrdinalIgnoreCase));
+            if (staticIgnoreCase != null)
+                return staticIgnoreCase;
         }
 
         throw new InvalidOperationException($"Could not resolve field '{memberName}' on '{type.FullName ?? type.Name}'.");

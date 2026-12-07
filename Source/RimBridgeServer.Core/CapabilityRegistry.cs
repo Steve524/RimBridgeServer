@@ -23,7 +23,17 @@ public sealed class CapabilityRegistry
         public DateTimeOffset RequestedAtUtc { get; set; }
     }
 
+    private sealed class ParameterValidationInfo
+    {
+        public HashSet<string> KnownNames { get; set; }
+        public string ValidSummary { get; set; }
+    }
+
+    private static readonly string ProcessSalt = Guid.NewGuid().ToString("N").Substring(0, 6);
+    private static long _nextOperationSequence;
+
     private readonly Dictionary<string, RimBridgeCapabilityRegistration> _registrationsById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ParameterValidationInfo> _parameterValidationById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _idsByAlias = new(StringComparer.OrdinalIgnoreCase);
     private readonly OperationJournal _journal;
 
@@ -113,7 +123,7 @@ public sealed class CapabilityRegistry
         if (descriptor.SupportsMode(requestedMode) == false && requestedMode != CapabilityExecutionMode.Wait)
             throw new InvalidOperationException($"Capability '{descriptor.Id}' does not support execution mode '{requestedMode}'.");
 
-        var operationId = "op_" + Guid.NewGuid().ToString("N");
+        var operationId = "op_" + ProcessSalt + "_" + Interlocked.Increment(ref _nextOperationSequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var requestedAtUtc = DateTimeOffset.UtcNow;
         var correlation = OperationContext.Capture();
         var invocationArguments = arguments != null
@@ -141,7 +151,7 @@ public sealed class CapabilityRegistry
         if (string.IsNullOrWhiteSpace(correlation?.ScriptCall) == false)
             metadata["scriptCall"] = correlation.ScriptCall;
 
-        _journal?.RecordStarted(operationId, descriptor.Id, metadata, requestedAtUtc);
+        _journal?.RecordStartedNoReturn(operationId, descriptor.Id, metadata, requestedAtUtc);
 
         return new StartedInvocation
         {
@@ -175,7 +185,7 @@ public sealed class CapabilityRegistry
                 Message = $"Capability '{descriptor.Id}' has no registered handler.",
                 ExceptionType = typeof(InvalidOperationException).FullName ?? nameof(InvalidOperationException)
             });
-            _journal?.RecordCompleted(failed);
+            _journal?.RecordCompletedNoReturn(failed);
             return failed;
         }
 
@@ -187,19 +197,19 @@ public sealed class CapabilityRegistry
 
             NormalizeEnvelope(envelope, operationId, descriptor.Id, requestedAtUtc);
             AddUnknownArgumentWarning(envelope, descriptor, invocation.Arguments);
-            _journal?.RecordCompleted(envelope);
+            _journal?.RecordCompletedNoReturn(envelope);
             return envelope;
         }
         catch (OperationCanceledException ex)
         {
             var cancelled = OperationEnvelope.Cancelled(operationId, descriptor.Id, requestedAtUtc, CreateError("capability.cancelled", ex));
-            _journal?.RecordCompleted(cancelled);
+            _journal?.RecordCompletedNoReturn(cancelled);
             return cancelled;
         }
         catch (TimeoutException ex)
         {
             var timedOut = OperationEnvelope.TimedOut(operationId, descriptor.Id, requestedAtUtc, CreateError("capability.timed_out", ex));
-            _journal?.RecordCompleted(timedOut);
+            _journal?.RecordCompletedNoReturn(timedOut);
             return timedOut;
         }
         catch (Exception ex)
@@ -207,32 +217,42 @@ public sealed class CapabilityRegistry
             var code = TargetLookupException.CodeIn(ex) ?? "capability.failed";
             var failed = OperationEnvelope.Failed(operationId, descriptor.Id, requestedAtUtc, CreateError(code, ex));
 
-            _journal?.RecordCompleted(failed);
+            _journal?.RecordCompletedNoReturn(failed);
             return failed;
         }
     }
 
     // Callers (agents in particular) sometimes guess parameter names; unknown arguments are ignored by binding, so
     // say so instead of letting the guess look accepted.
-    private static void AddUnknownArgumentWarning(OperationEnvelope envelope, CapabilityDescriptor descriptor, IDictionary<string, object> arguments)
+    private void AddUnknownArgumentWarning(OperationEnvelope envelope, CapabilityDescriptor descriptor, IDictionary<string, object> arguments)
     {
         if (envelope == null || arguments == null || arguments.Count == 0 || descriptor.Parameters == null)
             return;
 
-        var known = new HashSet<string>(descriptor.Parameters.Select(parameter => parameter.Name), StringComparer.OrdinalIgnoreCase);
-        // Arguments that start with _rimBridge are host options, such as the SDK call timeout _rimBridgeTimeoutMs.
-        var unknown = arguments.Keys
-            .Where(name => !known.Contains(name) && !name.StartsWith(ReservedArgumentPrefix, StringComparison.Ordinal))
-            .OrderBy(name => name, StringComparer.Ordinal)
-            .ToList();
-        if (unknown.Count == 0)
+        if (!_parameterValidationById.TryGetValue(descriptor.Id, out var validation))
             return;
+
+        List<string> unknown = null;
+        foreach (var name in arguments.Keys)
+        {
+            if (!validation.KnownNames.Contains(name) && !name.StartsWith(ReservedArgumentPrefix, StringComparison.Ordinal))
+            {
+                unknown ??= new List<string>(2);
+                unknown.Add(name);
+            }
+        }
+
+        if (unknown == null)
+            return;
+
+        if (unknown.Count > 1)
+            unknown.Sort(StringComparer.Ordinal);
 
         envelope.Warnings ??= [];
         envelope.Warnings.Add(new OperationWarning
         {
             Code = "arguments.unknown",
-            Message = $"Ignored unknown argument(s) {string.Join(", ", unknown)}. Valid parameters: {(known.Count == 0 ? "none" : string.Join(", ", descriptor.Parameters.Select(parameter => parameter.Name)))}."
+            Message = $"Ignored unknown argument(s) {string.Join(", ", unknown)}. Valid parameters: {validation.ValidSummary}."
         });
     }
 
@@ -254,6 +274,15 @@ public sealed class CapabilityRegistry
             GabpToolNameValidator.EnsureCanonical(alias, nameof(descriptor.Aliases));
             ValidateAlias(alias, descriptor.Id, pendingAliases);
         }
+
+        if (descriptor.Parameters != null)
+        {
+            foreach (var parameter in descriptor.Parameters)
+            {
+                if (parameter == null || string.IsNullOrWhiteSpace(parameter.Name))
+                    throw new InvalidOperationException($"Capability '{descriptor.Id}' contains a null or unnamed parameter descriptor.");
+            }
+        }
     }
 
     private void ValidateAlias(string alias, string descriptorId, Dictionary<string, string> pendingAliases)
@@ -269,6 +298,19 @@ public sealed class CapabilityRegistry
     {
         var descriptor = registration.Descriptor;
         _registrationsById.Add(descriptor.Id, registration);
+        if (descriptor.Parameters != null)
+        {
+            var known = new HashSet<string>(descriptor.Parameters.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var p in descriptor.Parameters)
+                known.Add(p.Name);
+            _parameterValidationById[descriptor.Id] = new ParameterValidationInfo
+            {
+                KnownNames = known,
+                ValidSummary = known.Count == 0
+                    ? "none"
+                    : string.Join(", ", descriptor.Parameters.Select(parameter => parameter.Name))
+            };
+        }
 
         RegisterAlias(descriptor.Id, descriptor.Id);
         foreach (var alias in descriptor.Aliases.Where(alias => string.IsNullOrWhiteSpace(alias) == false))

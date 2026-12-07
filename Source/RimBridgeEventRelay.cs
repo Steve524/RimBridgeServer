@@ -12,6 +12,7 @@ internal static class RimBridgeEventRelay
     private const string LogChannel = "rimbridge.log";
 
     private static readonly object Sync = new();
+    private static readonly int[] RepeatPublishThresholds = [2, 5, 10, 25, 50, 100];
     private static readonly RecentRepeatCounts PublishedRepeatCountsByEntryId = new();
     private static IEventManager _eventManager;
 
@@ -100,9 +101,9 @@ internal static class RimBridgeEventRelay
 
     private static bool ShouldPublishRepeatCount(int repeatCount, int lastPublishedRepeatCount)
     {
-        var thresholds = new[] { 2, 5, 10, 25, 50, 100 };
-        foreach (var threshold in thresholds)
+        for (var i = 0; i < RepeatPublishThresholds.Length; i++)
         {
+            var threshold = RepeatPublishThresholds[i];
             if (repeatCount >= threshold && lastPublishedRepeatCount < threshold)
                 return true;
         }
